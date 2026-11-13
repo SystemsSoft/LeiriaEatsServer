@@ -12,6 +12,7 @@ from starlette.responses import FileResponse
 
 from core.config import settings
 from core.database import Base, engine, SessionLocal
+import core.status_pedido  # noqa: F401 — regista o ouvinte que mantém o estado do pedido principal em dia
 from services.ai_service import AIService
 from services.hybrid_ai_service import HybridAIService
 import os
