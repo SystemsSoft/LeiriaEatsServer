@@ -45,7 +45,9 @@ def _mudar(db, sub_gid, estado):
 def teste_funcao_pura():
     f = sp.estado_do_pedido
     assert f(["Pendente"]) == "Pendente" and f(["PENDING_PAYMENT"]) == "Pendente"
-    assert f(["Em Preparo"]) == f(["Em preparo"]) == f(["Oferta enviada"]) == f(["A aguardar estafeta"]) == f(["A caminho"]) == "Em Preparo"
+    assert f(["Em Preparo"]) == f(["Em preparo"]) == f(["Oferta enviada"]) == f(["A aguardar estafeta"]) == "Em Preparo"
+    assert f(["Saiu para Entrega"]) == f(["A caminho"]) == f(["Saiu para Entrega", "Entregue"]) == "Saiu para Entrega"
+    assert f(["Saiu para Entrega", "Em Preparo"]) == "Em Preparo"  # o outro restaurante ainda prepara
     assert f(["Entregue"]) == "Entregue" and f(["Entregue", "Cancelado"]) == "Entregue"
     assert f(["Entregue", "Pendente"]) == "Em Preparo" and f(["Pendente", "Em Preparo"]) == "Em Preparo"
     assert f(["Cancelado"]) is None and f([]) is None
@@ -57,13 +59,15 @@ def teste_o_principal_acompanha_o_restaurante_e_o_estafeta():
         _pedido(db, "P1")
         _mudar(db, "P1_S0", "Em Preparo")  # o que a gestão faz logo a seguir ao aceite
         assert _principal(db, "P1") == "Em Preparo"
-        _mudar(db, "P1_S0", "A caminho")
-        assert _principal(db, "P1") == "Em Preparo"
+        _mudar(db, "P1_S0", "Saiu para Entrega")  # botão "Enviar para Entrega" da gestão
+        assert _principal(db, "P1") == "Saiu para Entrega"
+        _mudar(db, "P1_S0", "A caminho")  # estafeta recolheu
+        assert _principal(db, "P1") == "Saiu para Entrega"
         _mudar(db, "P1_S0", "Entregue")
         assert _principal(db, "P1") == "Entregue"
         _mudar(db, "P1_S0", "Em Preparo")  # reset de entrega: volta atrás
         assert _principal(db, "P1") == "Em Preparo"
-    print("OK  - principal: Pendente -> Em Preparo -> Entregue e de volta quando a entrega é reposta")
+    print("OK  - principal: Pendente -> Em Preparo -> Saiu para Entrega -> Entregue e de volta quando a entrega é reposta")
 
 
 def teste_varios_restaurantes():

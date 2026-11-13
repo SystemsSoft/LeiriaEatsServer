@@ -485,7 +485,7 @@ def accept_route(route_gid: str, driver_id: str, db: Session = Depends(get_db)):
 @router.post("/routes/{route_gid}/reject")
 def reject_route(route_gid: str, driver_id: str, db: Session = Depends(get_db)):
     """
-    Devolve os sub-pedidos da rota a "Em preparo" para o worker de despacho os
+    Devolve os sub-pedidos da rota a "Em Preparo" para o worker de despacho os
     reconsiderar no próximo ciclo — não há mais estado em memória a limpar aqui (Fase 3,
     item 4): a atribuição vivia só em DeliveryRouteDB.
     """
@@ -496,7 +496,7 @@ def reject_route(route_gid: str, driver_id: str, db: Session = Depends(get_db)):
     route.driver_gid = None
     for stop in route.stops:
         if stop.sub_order:
-            stop.sub_order.status = "Em preparo"
+            stop.sub_order.status = "Em Preparo"
             stop.sub_order.driver_name = None
     db.commit()
     return {"message": "Rota recusada.", "route_gid": route_gid}

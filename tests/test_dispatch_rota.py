@@ -193,12 +193,12 @@ def teste_expira_oferta_sem_aceite_e_devolve_sub_pedidos_ao_pool():
         assert rota_db.driver_gid is None
 
         subs = db.query(SubOrderDB).filter(SubOrderDB.master_order_gid == master.gid).all()
-        assert all(s.status == "Em preparo" for s in subs), [s.status for s in subs]
+        assert all(s.status == "Em Preparo" for s in subs), [s.status for s in subs]  # grafia única (13/11/2026)
         assert all(s.driver_name is None for s in subs)
         db.close()
 
     _com_session_de_teste(cenario)
-    print("OK  - oferta expirada sem aceite devolve sub-pedidos a 'Em preparo' e libera o estafeta")
+    print("OK  - oferta expirada sem aceite devolve sub-pedidos a 'Em Preparo' e libera o estafeta")
 
 
 if __name__ == "__main__":

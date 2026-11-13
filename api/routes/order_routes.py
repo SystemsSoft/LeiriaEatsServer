@@ -4,6 +4,7 @@ import math
 import os
 from datetime import datetime, timezone, timedelta
 
+import secrets
 import stripe
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Header
 from fastapi.responses import HTMLResponse
@@ -11,7 +12,8 @@ from sqlalchemy.orm import Session
 
 from core import config
 from core.database import get_db, SessionLocal
-from core.sql_models import OrderDB, OrderItemDB, ProductDB, RestaurantDB, SavedPaymentMethodDB, ProductRatingDB, DeliveryZoneDB, DriverDB, SubOrderDB
+from core.status_pedido import sincronizar_status_do_pedido
+from core.sql_models import OrderDB, OrderItemDB, ProductDB, RestaurantDB, SavedPaymentMethodDB, ProductRatingDB, DeliveryZoneDB, DriverDB, SubOrderDB, DeliveryRouteDB
 from repositories.restaurant_repo import RestaurantRepository
 from schemas.models import OrderRequest, OrderResponse, OrderStatusUpdate, OrderStatusResponse, RatingRequest, DeliveryFeeRequest, SubOrderResponse, OrderItemResponse
 from services.ai_service import AIService
@@ -354,6 +356,26 @@ def _validar_caixa_surpresa_exclusiva(sub_orders: list, delivery_type: str, db: 
     return None
 
 
+def _gerar_codigo_de_entrega() -> str:
+    """9 algarismos aleatórios (criptograficamente seguros)."""
+    return f"{secrets.randbelow(10 ** 9):09d}"
+
+
+def _validar_itens_do_checkout(order_data: OrderRequest, db: Session) -> Optional[str]:
+    """Mensagem de erro se algum produto não existir ou não for do restaurante do sub-pedido."""
+    for sub_req in order_data.sub_orders:
+        restaurante = RestaurantRepository.get_by_gid(db, sub_req.restaurant_gid)
+        if not restaurante:
+            return f"Restaurante {sub_req.restaurant_name} não encontrado"
+        for item in sub_req.items:
+            produto = db.query(ProductDB).filter(ProductDB.gid == item.product_gid).first()
+            if not produto:
+                return f"Produto {item.product_gid} não encontrado"
+            if produto.restaurant_id != restaurante.id:
+                return f"O produto {produto.name} não pertence ao restaurante {restaurante.name}"
+    return None
+
+
 @router.post("/orders/initiate-checkout")
 def initiate_order_and_create_checkout_session(order_data: OrderRequest, db: Session = Depends(get_db)):
     """
@@ -385,6 +407,13 @@ def initiate_order_and_create_checkout_session(order_data: OrderRequest, db: Ses
     erro_caixa_surpresa = _validar_caixa_surpresa_exclusiva(order_data.sub_orders, order_data.delivery_type, db)
     if erro_caixa_surpresa:
         raise HTTPException(status_code=400, detail=erro_caixa_surpresa)
+
+    # Cada produto tem de existir e ser do restaurante do seu sub-pedido — senão o dinheiro desse
+    # produto era repassado ao restaurante errado. Validado ANTES de criar o pedido, para um pedido
+    # inválido não deixar lixo em PENDING_PAYMENT na base de dados.
+    erro_itens = _validar_itens_do_checkout(order_data, db)
+    if erro_itens:
+        raise HTTPException(status_code=400, detail=erro_itens)
 
     from ulid import ULID
     master_order_gid = order_data.gid if order_data.gid else str(ULID())
@@ -422,7 +451,10 @@ def initiate_order_and_create_checkout_session(order_data: OrderRequest, db: Ses
         total=0.0,  # Será calculado abaixo
         user_id=order_data.user_id,
         stripe_customer_id=stripe_customer_id,
-        tracking_code=order_data.tracking_code,
+        # Código que o estafeta pede ao cliente para concluir a entrega: gerado aqui, nunca pela
+        # app — um código vazio deixava concluir com qualquer código, e um previsível
+        # (ex.: "000000000") também. A app mostra o que vem do servidor na lista de pedidos.
+        tracking_code=_gerar_codigo_de_entrega(),
         delivery_type=order_data.delivery_type,
         order_type=order_data.order_type,
         total_delivery_fee=order_data.total_delivery_fee,
@@ -743,6 +775,31 @@ def _reverter_repasses_do_pedido(master: OrderDB, db: Session) -> list:
     return resultados
 
 
+# ── Regras de estado partilhadas (revisão do fluxo de estados de 13/11/2026) ───────────────────
+# Estados que o restaurante pode gravar num sub-pedido (PUT /orders/sub-order/{gid}/status).
+ESTADOS_DO_RESTAURANTE = {"Pendente", "Em Preparo", "Saiu para Entrega", "Entregue", "Cancelado"}
+# Sub-pedido com estafeta atribuído ou já fora do restaurante: não se cancela pela API.
+_COM_ESTAFETA_OU_EM_ENTREGA = {"a aguardar estafeta", "a caminho", "saiu para entrega", "entregue"}
+
+
+def _entregue_pela_plataforma(sub: SubOrderDB) -> bool:
+    """True se a entrega deste sub-pedido é feita por um estafeta da plataforma (mesma regra do
+    worker de despacho: pedido de entrega e restaurante sem entrega própria). Nesses pedidos,
+    "Saiu para Entrega" e "Entregue" são do estafeta (recolha e código do cliente), não do
+    restaurante."""
+    master = sub.master_order
+    if master is None or (master.delivery_type or "").lower() == "pickup":
+        return False
+    restaurante = sub.restaurant
+    return restaurante is None or not restaurante.use_own_delivery
+
+
+def _ja_tem_estafeta_ou_saiu(sub: SubOrderDB) -> bool:
+    if (sub.status or "") == "Cancelado":
+        return False
+    return bool(sub.driver_gid) or (sub.status or "").strip().lower() in _COM_ESTAFETA_OU_EM_ENTREGA
+
+
 @router.post("/orders/{order_id}/cancel")
 def cancel_order_and_refund(order_id: int, db: Session = Depends(get_db)):
     """
@@ -767,6 +824,12 @@ def cancel_order_and_refund(order_id: int, db: Session = Depends(get_db)):
 
     if order.status == "Entregue":
         raise HTTPException(status_code=400, detail="Não é possível cancelar um pedido já entregue")
+
+    # Com estafeta atribuído ou a comida já a caminho, reembolsar deixaria o estafeta a fazer uma
+    # entrega de um pedido cancelado (o cancelamento não mexe na rota). Fica com o suporte.
+    if any(_ja_tem_estafeta_ou_saiu(s) for s in order.sub_orders):
+        raise HTTPException(status_code=409, detail="O pedido já tem estafeta ou saiu para entrega e não pode ser "
+                                                    "cancelado aqui. Contacte o suporte.")
 
     refund_id = None
     refund_status = None
@@ -866,6 +929,10 @@ def cancel_order_and_refund(order_id: int, db: Session = Depends(get_db)):
     order.status = "Cancelado"
     for sub in order.sub_orders:
         sub.status = "Cancelado"
+    # Oferta a estafetas ainda por aceitar: retira-a, para ninguém aceitar um pedido cancelado.
+    db.query(DeliveryRouteDB).filter(
+        DeliveryRouteDB.master_order_gid == order.gid, DeliveryRouteDB.status == "OFFERED"
+    ).update({DeliveryRouteDB.status: "CANCELLED"}, synchronize_session=False)
     db.commit()
 
     return {
@@ -896,6 +963,9 @@ def cancel_sub_order_and_partial_refund(gid: str, db: Session = Depends(get_db))
 
     if sub.status == "Cancelado":
         raise HTTPException(status_code=400, detail="Sub-pedido já está cancelado")
+    if _ja_tem_estafeta_ou_saiu(sub):
+        raise HTTPException(status_code=409, detail="Este pedido já tem estafeta ou saiu para entrega e não pode ser "
+                                                    "cancelado aqui. Contacte o suporte.")
 
     master = sub.master_order
     if not master:
@@ -1220,6 +1290,9 @@ def _liquidar_pedido_se_todos_responderam(master: OrderDB, db: Session) -> Dict:
     # Sub-pedidos recusados (declined_at preenchido, status "Cancelado") permanecem
     # assim — não entram no fluxo de preparo/entrega.
     master.status = "Pendente"  # segue o fluxo normal de preparo a partir daqui
+    # ...mas um restaurante que já aceitou pode estar a preparar: sem isto, quando o último
+    # restaurante RECUSA, o principal voltava a "Pendente" com o outro já em preparo.
+    sincronizar_status_do_pedido(master)
     db.commit()
     print(f"✅ [Liquidação] Pedido #{master.id}: captura de €{valor_a_capturar_cents/100:.2f} solicitada "
           f"({len(aceitos)}/{len(master.sub_orders)} restaurante(s) aceito(s))")
@@ -1356,6 +1429,17 @@ def update_sub_order_status(gid: str, status_data: OrderStatusUpdate, db: Sessio
     sub = db.query(SubOrderDB).filter(SubOrderDB.gid == gid).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Sub-pedido não encontrado")
+
+    # O restaurante só grava os estados do seu lado; os do estafeta ("Oferta enviada", "A aguardar
+    # estafeta", "A caminho") vêm do despacho e da app do estafeta. Antes aceitava qualquer texto.
+    if status_data.status not in ESTADOS_DO_RESTAURANTE:
+        raise HTTPException(status_code=400, detail=f"Estado inválido: {status_data.status!r}")
+    # Entrega por estafeta da plataforma: a saída e a entrega são registadas pelo estafeta (recolha
+    # e código do cliente). Se o restaurante as marcasse, o pedido deixava de ser despachado e
+    # ficava "entregue" sem estafeta nem código (pedido #142, 13/11/2026).
+    if status_data.status in ("Saiu para Entrega", "Entregue") and _entregue_pela_plataforma(sub):
+        raise HTTPException(status_code=409, detail="Este pedido é entregue por um estafeta da plataforma: a saída "
+                                                    "e a entrega ficam registadas pelo estafeta.")
 
     if status_data.status == "Cancelado":
         # Se o restaurante cancela, usa a lógica de reembolso parcial

@@ -11,9 +11,14 @@ Em vez de lembrar de atualizar o principal em cada rota (restaurante, estafeta, 
 despacho), um ouvinte do SQLAlchemy recalcula-o sempre que o estado de um sub-pedido muda:
 
     todos os sub-pedidos ativos "Entregue"      -> "Entregue"
+    todos já saíram para entrega ou foram
+    entregues (e algum ainda vai a caminho)     -> "Saiu para Entrega"
     algum já saiu de "Pendente" (aceite, em
-    preparo, a caminho, parcialmente entregue)  -> "Em Preparo"
+    preparo, à espera do estafeta…)             -> "Em Preparo"
     senão                                       -> "Pendente"
+
+A entrega conta quando o restaurante carrega em "Enviar para Entrega" ("Saiu para Entrega", entrega
+própria) ou quando o estafeta recolhe ("A caminho").
 
 Sub-pedidos "Cancelado" não contam. Estados fora deste ciclo — "PENDING_PAYMENT" (à espera do
 pagamento) e "Cancelado" — nunca são mexidos aqui.
@@ -26,9 +31,11 @@ from sqlalchemy.orm import Session
 from core.sql_models import OrderDB, SubOrderDB
 
 # Estados do principal que este módulo pode recalcular (o ciclo normal de um pedido pago).
-ESTADOS_SINCRONIZAVEIS = {"Pendente", "Em Preparo", "Entregue"}
+ESTADOS_SINCRONIZAVEIS = {"Pendente", "Em Preparo", "Saiu para Entrega", "Entregue"}
 # Estados de um sub-pedido que ainda não saíram da fila do restaurante.
 _NAO_INICIADOS = {"pendente", "pending_payment"}
+# Estados de um sub-pedido já a caminho do cliente.
+_EM_ENTREGA = {"saiu para entrega", "a caminho", "going_to_customer", "at_customer", "estafeta chegou ao seu endereco"}
 
 
 def estado_do_pedido(estados_dos_sub_pedidos: Iterable[Optional[str]]) -> Optional[str]:
@@ -39,6 +46,8 @@ def estado_do_pedido(estados_dos_sub_pedidos: Iterable[Optional[str]]) -> Option
         return None
     if all(s == "Entregue" for s in ativos):
         return "Entregue"
+    if all(s == "Entregue" or s.lower() in _EM_ENTREGA for s in ativos):
+        return "Saiu para Entrega"
     if any(s.lower() not in _NAO_INICIADOS for s in ativos):
         return "Em Preparo"
     return "Pendente"

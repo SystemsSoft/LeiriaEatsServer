@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Optional
 from datetime import datetime
 
@@ -66,7 +66,8 @@ class RestaurantCreate(BaseModel):
 # --- MODELOS DE PEDIDO (ORDER) ---
 class OrderItemRequest(BaseModel):
     product_gid: str
-    quantity: int
+    # Pelo menos 1: uma quantidade negativa baixava o total do pedido (revisão de 13/11/2026).
+    quantity: int = Field(ge=1)
     observation: Optional[str] = None
 
 class SubOrderRequest(BaseModel):

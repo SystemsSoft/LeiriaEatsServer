@@ -27,7 +27,7 @@ ACCEPT_TIMEOUT_SECONDS = 60
 # calculado por rota (min(ready_at) − viagem(estafeta→1ª paragem) − buffer, secção 4).
 OFFER_BUFFER_MINUTES = 5
 
-ACTIVE_STATUSES = {"Em preparo"}
+ACTIVE_STATUSES = {"Em Preparo"}
 # PLANO_RECOLHA_MULTI_RESTAURANTE.md, Fase 0.2: o app do restaurante grava "Em Preparo"
 # (P maiúsculo) — a query abaixo usada compara em minúsculas pra não depender de as duas
 # pontas escreverem a mesma grafia. Confirmado em produção: comparação exata (BINARY)
@@ -308,7 +308,7 @@ def _expire_pending_routes(db, now: datetime) -> None:
         for stop in route.stops:
             sub = stop.sub_order
             if sub and sub.status == "Oferta enviada":
-                sub.status = "Em preparo"
+                sub.status = "Em Preparo"  # mesma grafia da gestão (o despacho compara em minúsculas)
                 sub.driver_name = None
         expired_any = True
         logger.info(f"⌛ Rota {route.gid} expirou sem aceite — sub-pedidos devolvidos ao pool.")

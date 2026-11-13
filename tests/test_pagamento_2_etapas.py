@@ -591,23 +591,26 @@ def teste_put_status_pendente_e_no_op_quando_sub_ainda_esta_pendente():
     print("OK  - reenviar status='Pendente' continua sendo no-op quando o sub-pedido já está 'Pendente'")
 
 
-def teste_put_status_avanca_normalmente_de_em_preparo_para_a_caminho():
+def teste_put_status_avanca_normalmente_de_em_preparo_para_entregue():
     """Sanidade: a proteção é só contra 'Pendente' regredindo — avançar normalmente
-    entre outros status de progresso continua funcionando sem restrição."""
+    entre outros status de progresso continua funcionando. Desde 13/11/2026 o restaurante
+    só grava estados do seu lado ("A caminho" é do estafeta) e só marca "Entregue" em
+    recolha ou entrega própria — daí o pedido de recolha aqui."""
     db = _montar_db()
     master = _pedido_manual_capture(db, [
         {"restaurant_gid": "01R_A", "total": 20.0, "estado": "aceito"},
     ])
+    master.delivery_type = "pickup"
     sub = master.sub_orders[0]
-    sub.status = "Em preparo"
+    sub.status = "Em Preparo"
     db.commit()
 
-    resultado = update_sub_order_status(sub.gid, OrderStatusUpdate(status="A caminho"), db)
+    resultado = update_sub_order_status(sub.gid, OrderStatusUpdate(status="Entregue"), db)
 
     db.refresh(sub)
-    assert sub.status == "A caminho"
-    assert resultado["status"] == "A caminho"
-    print("OK  - transição normal de progresso (Em preparo -> A caminho) continua funcionando")
+    assert sub.status == "Entregue"
+    assert resultado["status"] == "Entregue"
+    print("OK  - transição normal de progresso (Em Preparo -> Entregue, recolha) continua funcionando")
 
 
 if __name__ == "__main__":
@@ -633,5 +636,5 @@ if __name__ == "__main__":
     teste_captura_total_bate_com_valor_arredondado_quando_todos_aceitam()
     teste_put_status_pendente_nao_regride_sub_pedido_ja_avancado()
     teste_put_status_pendente_e_no_op_quando_sub_ainda_esta_pendente()
-    teste_put_status_avanca_normalmente_de_em_preparo_para_a_caminho()
+    teste_put_status_avanca_normalmente_de_em_preparo_para_entregue()
     print("\nTodos os testes de pagamento em 2 etapas passaram.")
