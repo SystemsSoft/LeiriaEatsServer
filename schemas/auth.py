@@ -11,6 +11,6 @@ class LoginResponse(BaseModel):
     gid: str
     name: str
     message: str
-    # True quando o restaurante ainda não concluiu o cadastro na Stripe: não entra no painel
-    # (licença por ativar), mas a gestão oferece "Concluir cadastro na Stripe" com o `gid`.
+    # True quando o restaurante ainda não concluiu o cadastro na Stripe: entra no painel em modo
+    # limitado (a gestão mostra o aviso "Ative os pagamentos") e não aparece aos clientes.
     stripe_pending: bool = False

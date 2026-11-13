@@ -548,6 +548,23 @@ def onboarding_refresh():
     return HTMLResponse(content=html_content)
 
 
+@router.get("/connect/status/{gid}")
+def connect_status(gid: str, db: Session = Depends(get_db)):
+    """Estado do cadastro Stripe do restaurante, lido da base de dados (sem chamar a Stripe): o
+    Financeiro e o aviso do painel usam-no para decidir entre "Ativar pagamentos" e o painel
+    Stripe. Para confirmar com a Stripe agora, usar POST /connect/check-status/{gid}."""
+    restaurant = RestaurantRepository.get_by_gid(db, gid)
+    if not restaurant:
+        raise HTTPException(status_code=404, detail="Restaurante não encontrado")
+    return {
+        "gid": gid,
+        "status": restaurant.status,
+        "license": restaurant.license,
+        "stripe_account_created": bool(restaurant.stripe_account_id),
+        "onboarding_completed": bool(restaurant.stripe_onboarding_completed),
+    }
+
+
 @router.post("/connect/check-status/{gid}")
 def check_stripe_status(gid: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     """

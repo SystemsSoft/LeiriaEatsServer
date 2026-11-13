@@ -162,6 +162,37 @@ def _cliente_login():
     return TestClient(app)
 
 
+def teste_estado_do_cadastro_stripe():
+    import api.routes.company_routes as company
+    motor = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=motor)
+    Sessao = sessionmaker(bind=motor)
+    with Sessao() as db:
+        db.add(RestaurantDB(name="Sem conta", category="X", login="a", password="x", gid="G1", status="PENDING", license="PENDING"))
+        db.add(RestaurantDB(name="A meio", category="X", login="b", password="x", gid="G2", status="STRIPE_PENDING",
+                            license="PENDING", stripe_account_id="acct_1"))
+        db.add(RestaurantDB(name="Pronto", category="X", login="c", password="x", gid="G3", status="ACTIVE",
+                            license="ATIVO", stripe_account_id="acct_2", stripe_onboarding_completed=True))
+        db.commit()
+    app = FastAPI()
+    app.include_router(company.router)
+
+    def _db():
+        with Sessao() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = _db
+    c = TestClient(app)
+    r = c.get("/connect/status/G1").json()
+    assert r["stripe_account_created"] is False and r["onboarding_completed"] is False and r["status"] == "PENDING", r
+    r = c.get("/connect/status/G2").json()
+    assert r["stripe_account_created"] is True and r["onboarding_completed"] is False, r
+    r = c.get("/connect/status/G3").json()
+    assert r["stripe_account_created"] is True and r["onboarding_completed"] is True and r["license"] == "ATIVO", r
+    assert c.get("/connect/status/NAO-EXISTE").status_code == 404
+    print("OK  - /connect/status: sem conta, a meio e concluído (só lê a base de dados)")
+
+
 def teste_login_com_cadastro_stripe_por_concluir():
     c = _cliente_login()
 
@@ -172,11 +203,13 @@ def teste_login_com_cadastro_stripe_por_concluir():
     assert r["authenticated"] is True and r["gid"] == "G-ativo" and r["stripe_pending"] is False, r
     for login in ("pendente", "stripe"):
         r = entrar(login).json()
-        assert r["authenticated"] is False and r["stripe_pending"] is True and r["gid"] == f"G-{login}", r
+        # entra em modo limitado: o painel mostra "Ative os pagamentos"
+        assert r["authenticated"] is True and r["stripe_pending"] is True and r["gid"] == f"G-{login}", r
+        assert r["restaurant_id"] > 0 and r["name"] == f"R {login}", r
     r = entrar("inativo").json()
     assert r["authenticated"] is False and r["stripe_pending"] is False and r["gid"] == "", r
     assert entrar("stripe", "errada").status_code == 401  # sem a senha certa não há gid nem oferta
-    print("OK  - /login: ativo entra; cadastro Stripe por concluir recebe gid + stripe_pending; inativo e senha errada não")
+    print("OK  - /login: ativo entra; cadastro Stripe por concluir entra com stripe_pending; inativo e senha errada não")
 
 
 if __name__ == "__main__":
@@ -184,4 +217,5 @@ if __name__ == "__main__":
     teste_dados_do_restaurante_e_do_estafeta()
     teste_criar_conta_com_pre_preenchimento_e_recuo()
     teste_login_com_cadastro_stripe_por_concluir()
+    teste_estado_do_cadastro_stripe()
     print("\nTodos os testes do pré-preenchimento Stripe passaram.")

@@ -10,6 +10,8 @@ quando o cliente o abre (GET /companies/{gid}):
     GET /restaurants/categories  categorias de restaurantes e de produtos, para os filtros
     GET /products                produtos de todos os restaurantes, filtráveis por categoria
 
+Só aparecem restaurantes ativos (status ACTIVE, conta Stripe concluída) e os seus produtos.
+
 As listas usam paginação por cursor: `next_cursor` é o id do último item devolvido e a página
 seguinte pede `?cursor=<esse id>`. Ao contrário de "página 2, 3…", um restaurante novo não faz
 repetir nem saltar itens, e continua rápido com milhares de linhas (usa o índice do id).
@@ -32,6 +34,10 @@ from core.sql_models import ProductDB, RestaurantDB
 from schemas.models import Product
 
 router = APIRouter()
+
+# Só restaurantes com a conta Stripe concluída (status ACTIVE) aparecem aos clientes: um restaurante
+# que ainda está a configurar o cardápio ou a fazer o cadastro na Stripe não pode receber pedidos.
+ESTADO_VISIVEL = "ACTIVE"
 
 LIMITE_PADRAO = 20
 LIMITE_MAXIMO = 50
@@ -166,7 +172,7 @@ def listar_restaurantes(
     plano = (plan or "").strip().upper() or None
 
     def calcular():
-        consulta = db.query(RestaurantDB)
+        consulta = db.query(RestaurantDB).filter(RestaurantDB.status == ESTADO_VISIVEL)
         if plano:
             consulta = consulta.filter(func.upper(RestaurantDB.plan) == plano)
         if categoria:
@@ -192,7 +198,9 @@ def listar_categorias(request: Request, db: Session = Depends(get_db)):
         vistas = {}
         consulta = db.query(coluna)
         if coluna is ProductDB.category:
-            consulta = consulta.join(ProductDB.restaurant)  # sem produtos órfãos
+            consulta = consulta.join(ProductDB.restaurant).filter(RestaurantDB.status == ESTADO_VISIVEL)  # sem órfãos nem por ativar
+        else:
+            consulta = consulta.filter(RestaurantDB.status == ESTADO_VISIVEL)
         for (valor,) in consulta.distinct():
             for parte in _partes(valor):
                 vistas.setdefault(parte.lower(), parte)
@@ -220,16 +228,20 @@ def listar_produtos(
     def calcular():
         # JOIN: produtos órfãos (de restaurantes apagados) não entram — também não apareciam antes,
         # quando os produtos vinham dentro de cada restaurante.
-        consulta = db.query(ProductDB).join(ProductDB.restaurant).options(contains_eager(ProductDB.restaurant))
+        consulta = (db.query(ProductDB).join(ProductDB.restaurant)
+                    .filter(RestaurantDB.status == ESTADO_VISIVEL)
+                    .options(contains_eager(ProductDB.restaurant)))
         if categoria:
             consulta = consulta.filter(_filtro_aproximado(ProductDB.category, categoria))
         aceita = (lambda p: _tem_categoria(p.category, categoria)) if categoria else (lambda p: True)
         itens, proximo = _paginar(consulta, ProductDB, depois_de, limit, aceita)
         if categoria:
             total = sum(1 for (c,) in db.query(ProductDB.category).join(ProductDB.restaurant).filter(
-                _filtro_aproximado(ProductDB.category, categoria)) if _tem_categoria(c, categoria))
+                RestaurantDB.status == ESTADO_VISIVEL, _filtro_aproximado(ProductDB.category, categoria))
+                if _tem_categoria(c, categoria))
         else:
-            total = db.query(func.count(ProductDB.id)).join(ProductDB.restaurant).scalar() or 0
+            total = (db.query(func.count(ProductDB.id)).join(ProductDB.restaurant)
+                     .filter(RestaurantDB.status == ESTADO_VISIVEL).scalar() or 0)
         produtos = []
         for p in itens:
             restaurante = RestauranteResumo.model_validate(p.restaurant)

@@ -24,16 +24,18 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
     if user.license is None or user.license.upper() != "ATIVO":
         print(f"🚫 Acesso negado para {user.name}: Licença '{user.license}'")
 
-        # Cadastro na Stripe por concluir (o dono fechou o separador a meio): a senha está certa,
-        # por isso devolve o gid para a gestão oferecer retomar o cadastro em vez de um beco sem
-        # saída. Restaurantes desativados (INACTIVE) não recebem esta oferta.
+        # Cadastro na Stripe por concluir: entra no painel (para montar o cardápio, horários, etc.)
+        # com stripe_pending=True — a gestão mostra um aviso fixo e o botão "Ativar pagamentos". Só
+        # fica visível aos clientes quando a Stripe estiver concluída (catalogo_routes.ESTADO_VISIVEL).
+        # Restaurantes desativados (INACTIVE) continuam sem acesso.
         if (user.status or "PENDING") in ("PENDING", "STRIPE_PENDING") and not user.stripe_onboarding_completed:
+            print(f"🟡 {user.name} entra com o cadastro Stripe por concluir (status={user.status})")
             return {
-                "authenticated": False,
-                "restaurant_id": 0,
-                "gid": user.gid or "",
+                "authenticated": True,
+                "restaurant_id": user.id,
+                "gid": user.gid if user.gid else "",
                 "name": user.name,
-                "message": "Falta concluir o cadastro na Stripe para ativar o restaurante.",
+                "message": "Cadastro criado. Ative os pagamentos para começar a receber pedidos.",
                 "stripe_pending": True
             }
 
