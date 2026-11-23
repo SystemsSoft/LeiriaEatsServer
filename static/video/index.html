@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Pedir com a KomaAi</title>
+  <meta name="description" content="Veja em 1 minuto como pedir comida na KomaAi conversando com a inteligência artificial: por chat de texto, por áudio ou numa ligação em tempo real, com sugestões que respeitam as suas alergias e o seu estilo de vida.">
+  <meta name="robots" content="index, follow">
+  <meta name="theme-color" content="#0F3326">
+  <link rel="icon" href="/favicon.png">
+  <link rel="canonical" href="https://api.leiriaeats.com/video/">
+
+  <!-- Pré-visualização ao partilhar o link (WhatsApp, Instagram, LinkedIn, X) -->
+  <meta property="og:type" content="video.other">
+  <meta property="og:site_name" content="KomaAi">
+  <meta property="og:title" content="Peça comida conversando com a KomaAi">
+  <meta property="og:description" content="Chat de texto, áudio ou ligação ao vivo: a IA entende o pedido, sugere pratos reais e monta a sacola por você.">
+  <meta property="og:url" content="https://api.leiriaeats.com/video/">
+  <meta property="og:image" content="https://api.leiriaeats.com/video/capa.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="675">
+  <meta property="og:video" content="https://api.leiriaeats.com/video/komaai.mp4">
+  <meta property="og:video:type" content="video/mp4">
+  <meta property="og:video:width" content="1920">
+  <meta property="og:video:height" content="1080">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@700;800&family=DM+Sans:wght@400;500;700&display=swap">
+  <style>
+    /* Uma coluna centrada: marca e título curtos, o vídeo como peça principal, as três formas de pedir abaixo. */
+    :root {
+      --ground: #0F3326;
+      --ground-deep: #0A261C;
+      --panel: #164535;
+      --line: rgba(255, 255, 255, .12);
+      --text: #F4F6F1;
+      --soft: #C9DCD2;
+      --gold: #F2B705;
+      --display: 'Rubik', 'Avenir Next', Arial, sans-serif;
+      --body: 'DM Sans', 'Helvetica Neue', Arial, sans-serif;
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    html { background: var(--ground-deep); }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--text);
+      font-family: var(--body);
+      font-size: 17px;
+      line-height: 1.5;
+      background: linear-gradient(180deg, var(--ground) 0%, var(--ground-deep) 100%);
+      padding-top: env(safe-area-inset-top, 0px);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      padding-left: max(16px, env(safe-area-inset-left, 0px));
+      padding-right: max(16px, env(safe-area-inset-right, 0px));
+    }
+    main {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding-block: 48px 64px;
+      display: flex;
+      flex-direction: column;
+      gap: 32px;
+    }
+    header { display: flex; flex-direction: column; gap: 12px; }
+    .marca { font-family: var(--display); font-weight: 800; font-size: 22px; letter-spacing: .5px; }
+    .marca span { color: var(--gold); }
+    h1 {
+      font-family: var(--display);
+      font-weight: 700;
+      font-size: clamp(32px, 6vw, 56px);
+      line-height: 1.08;
+      letter-spacing: -1px;
+      margin: 0;
+      text-wrap: balance;
+    }
+    .lead { color: var(--soft); font-size: 19px; max-width: 60ch; margin: 0; }
+    .player {
+      border-radius: 20px;
+      overflow: hidden;
+      background: #000;
+      border: 1px solid var(--line);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, .35);
+      aspect-ratio: 16 / 9;
+      max-width: 100%;
+    }
+    video { display: block; width: 100%; height: 100%; }
+    .formas { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .forma {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 20px 22px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+    }
+    .forma h2 {
+      margin: 0;
+      font-family: var(--display);
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: var(--gold);
+    }
+    .forma p { margin: 0; color: var(--soft); }
+    footer { color: var(--soft); font-size: 14px; display: flex; flex-wrap: wrap; gap: 8px 20px; }
+
+    /* Personalização alimentar: texto e etiquetas à esquerda, as duas telas reais à direita. */
+    .perfil {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+      gap: 40px;
+      align-items: center;
+      padding: 40px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 24px;
+    }
+    .perfil-texto { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+    .rotulo {
+      margin: 0;
+      font-family: var(--display);
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: var(--gold);
+    }
+    .perfil h2 {
+      margin: 0;
+      font-family: var(--display);
+      font-weight: 700;
+      font-size: clamp(26px, 4vw, 36px);
+      line-height: 1.12;
+      text-wrap: balance;
+    }
+    .perfil-texto > p { margin: 0; color: var(--soft); }
+    .grupo { display: flex; flex-direction: column; gap: 8px; }
+    .grupo h3 { margin: 0; font-size: 14px; font-weight: 700; color: var(--text); }
+    .etiquetas { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+    .etiquetas li {
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, .04);
+      color: var(--soft);
+      font-size: 14px;
+    }
+    .nota { font-size: 14px; color: var(--soft); opacity: .85; }
+    .telas { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+    .telas figure { margin: 0; display: flex; flex-direction: column; gap: 8px; }
+    .telas img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 16px;
+      border: 1px solid var(--line);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, .3);
+    }
+    .telas figcaption { font-size: 13px; color: var(--soft); }
+
+    @media (max-width: 720px) {
+      main { padding-block: 28px 40px; gap: 24px; }
+      .formas { grid-template-columns: 1fr; }
+      .player { border-radius: 14px; }
+      .perfil { grid-template-columns: 1fr; padding: 24px 20px; gap: 24px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="marca"><span>Koma</span>Ai</div>
+      <h1>Peça comida conversando.</h1>
+      <p class="lead">Escreva, fale ou ligue para a inteligência artificial da KomaAi. Ela entende o pedido, sugere pratos reais e monta a sacola por você.</p>
+    </header>
+
+    <div class="player">
+      <video controls playsinline preload="metadata" poster="/video/capa.jpg">
+        <source src="/video/komaai.mp4" type="video/mp4">
+        O seu navegador não reproduz vídeo. <a href="/video/komaai.mp4">Abrir o vídeo</a>.
+      </video>
+    </div>
+
+    <section class="formas" aria-label="Formas de pedir">
+      <div class="forma">
+        <h2>Chat de texto</h2>
+        <p>Escreva como falaria com um garçom. A IA sugere e adiciona os pratos à sacola.</p>
+      </div>
+      <div class="forma">
+        <h2>Áudio</h2>
+        <p>Toque no microfone e dite o pedido, sem teclado.</p>
+      </div>
+      <div class="forma">
+        <h2>IA em tempo real</h2>
+        <p>Converse por voz, como numa ligação, e veja os pratos na tela.</p>
+      </div>
+    </section>
+
+    <section class="perfil" aria-labelledby="perfil-titulo">
+      <div class="perfil-texto">
+        <p class="rotulo">Personalização alimentar</p>
+        <h2 id="perfil-titulo">Sugestões que respeitam o que você pode comer.</h2>
+        <p>No perfil, marque as suas alergias e o seu estilo de vida. A IA tem isso em conta quando sugere pratos, sem você precisar repetir a cada pedido.</p>
+        <div class="grupo">
+          <h3>Alergias e intolerâncias</h3>
+          <ul class="etiquetas">
+            <li>Amendoim</li><li>Frutos secos</li><li>Marisco/Crustáceos</li><li>Peixe</li><li>Ovo</li>
+            <li>Leite/Lactose</li><li>Glúten</li><li>Soja</li><li>Sésamo</li><li>Outro</li>
+          </ul>
+        </div>
+        <div class="grupo">
+          <h3>Estilos de vida</h3>
+          <ul class="etiquetas">
+            <li>Vegano</li><li>Vegetariano</li><li>Keto</li><li>Sem Lactose</li><li>Sem Glúten</li>
+            <li>Halal</li><li>Kosher</li><li>Low Carb</li><li>Outro</li>
+          </ul>
+        </div>
+        <p class="nota">Em caso de alergia, confirme sempre os ingredientes com o restaurante.</p>
+      </div>
+      <div class="telas">
+        <figure>
+          <img src="/video/perfil-alimentar.jpg" width="720" height="811" loading="lazy" alt="Perfil da app com Amendoim marcado nas alergias e Vegetariano nos estilos de vida">
+          <figcaption>1. O cliente marca amendoim e vegetariano.</figcaption>
+        </figure>
+        <figure>
+          <img src="/video/sugestoes-ia.jpg" width="720" height="1338" loading="lazy" alt="Resposta da IA: como é vegetariano e prefere evitar amendoim, recomenda o Burrito Vegetariano e pizzas vegetarianas">
+          <figcaption>2. A IA sugere pratos de acordo com o perfil.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <footer>
+      <span>Telas reais da app KomaAi para iPhone e Android.</span>
+      <span>1 min · narração em português</span>
+    </footer>
+  </main>
+</body>
+</html>
