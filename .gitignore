@@ -5,3 +5,10 @@ __pycache__/
 .venv/
 .idea/
 cache_e5/
+
+# Dados e registos locais — nunca no git (revisão de segurança de 02/12/2026)
+dump.rdb
+*.log
+migracao_imagens_*.csv
+.DS_Store
+.claude/

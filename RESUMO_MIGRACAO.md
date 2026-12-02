@@ -29,7 +29,7 @@
 
 ### **Você precisa obter uma API Key válida do Google!**
 
-A key que você forneceu (`AIzaSyAb8RN6I17YwHHjUJk2L3aVv4qdL4ngTGC-lldRlyNSCJHdBVyw`) **não está funcionando**.
+A key que você forneceu (`<GEMINI_API_KEY no .env>-lldRlyNSCJHdBVyw`) **não está funcionando**.
 
 #### **Como obter (2 minutos):**
 

@@ -4,12 +4,13 @@ from datetime import datetime, timezone, timedelta
 from typing import List, Optional
 
 import stripe
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 from starlette import status
 from ulid import ULID
 
+from core import acesso
 from core import config
 from core import senhas
 from core.database import get_db
@@ -103,6 +104,7 @@ def login_driver(payload: DriverLoginRequest, db: Session = Depends(get_db)):
         status=driver.status,
         profile_complete=bool(driver.name and driver.vehicle_type),
         message="Login efetuado com sucesso.",
+        token=acesso.emitir(acesso.ESTAFETA, driver.gid, acesso.versao_da_senha(driver.password)),
     )
 
 
@@ -194,12 +196,13 @@ def _partner_page(title: str, message: str) -> HTMLResponse:
 
 
 @router.post("/{gid}/stripe-onboarding")
-def create_driver_stripe_onboarding(gid: str, db: Session = Depends(get_db)):
+def create_driver_stripe_onboarding(gid: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     POST /drivers/{gid}/stripe-onboarding
     Obtém (ou renova) o link de onboarding do Stripe Connect para o estafeta.
     """
     driver = _get_driver_by_gid_or_404(gid, db)
+    acesso.exigir_estafeta(driver, authorization, "create_driver_stripe_onboarding")
     try:
         _stripe_account_for(driver)
         db.commit()
@@ -216,12 +219,13 @@ def create_driver_stripe_onboarding(gid: str, db: Session = Depends(get_db)):
 
 
 @router.post("/{gid}/stripe-onboarding/complete")
-def complete_driver_stripe_onboarding(gid: str, db: Session = Depends(get_db)):
+def complete_driver_stripe_onboarding(gid: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     POST /drivers/{gid}/stripe-onboarding/complete
     Verifica junto da Stripe se o onboarding foi concluído e sincroniza o estado local.
     """
     driver = _get_driver_by_gid_or_404(gid, db)
+    acesso.exigir_estafeta(driver, authorization, "complete_driver_stripe_onboarding")
     if not driver.stripe_account_id:
         raise HTTPException(status_code=400, detail="Estafeta não tem conta Stripe.")
 
@@ -265,12 +269,13 @@ def driver_stripe_onboarding_refresh(gid: str, db: Session = Depends(get_db)):
 
 
 @router.post("/{gid}/stripe-dashboard")
-def get_driver_stripe_dashboard(gid: str, db: Session = Depends(get_db)):
+def get_driver_stripe_dashboard(gid: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     POST /drivers/{gid}/stripe-dashboard
     Gera um link de uso único para o Stripe Express Dashboard do estafeta.
     """
     driver = _get_driver_by_gid_or_404(gid, db)
+    acesso.exigir_estafeta(driver, authorization, "get_driver_stripe_dashboard")
     if not driver.stripe_account_id:
         raise HTTPException(status_code=400, detail="Estafeta ainda não tem conta Stripe configurada.")
 
@@ -287,12 +292,13 @@ def get_driver_stripe_dashboard(gid: str, db: Session = Depends(get_db)):
 
 
 @router.put("/{gid}/profile", response_model=DriverProfileResponse)
-def update_driver_profile(gid: str, payload: UpdateDriverProfileRequest, db: Session = Depends(get_db)):
+def update_driver_profile(gid: str, payload: UpdateDriverProfileRequest, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     PUT /drivers/{gid}/profile
     Guarda os dados pessoais/veículo do estafeta (PASSO 3 do registo).
     """
     driver = _get_driver_by_gid_or_404(gid, db)
+    acesso.exigir_estafeta(driver, authorization, "update_driver_profile")
     _apply_profile(driver, payload.personal_info, payload.vehicle_info)
     db.commit()
     db.refresh(driver)
@@ -300,8 +306,9 @@ def update_driver_profile(gid: str, payload: UpdateDriverProfileRequest, db: Ses
 
 
 @router.get("/orders", response_model=List[dict])
-def get_available_orders(driver_id: str, db: Session = Depends(get_db)):
+def get_available_orders(driver_id: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     driver = _get_driver_or_404(driver_id, db)
+    acesso.exigir_estafeta(driver, authorization, "get_available_orders")
     # Agora buscamos em SubOrderDB, identificando o estafeta pelo gid
     sub_orders = db.query(SubOrderDB).join(OrderDB).filter(
         SubOrderDB.driver_gid == driver.gid,
@@ -328,8 +335,9 @@ def get_available_orders(driver_id: str, db: Session = Depends(get_db)):
     return result
 
 @router.post("/{sub_order_id}/accept")
-def accept_order(sub_order_id: int, driver_id: str, db: Session = Depends(get_db)):
+def accept_order(sub_order_id: int, driver_id: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     driver = _get_driver_or_404(driver_id, db)
+    acesso.exigir_estafeta(driver, authorization, "accept_order")
     sub = db.query(SubOrderDB).filter(SubOrderDB.id == sub_order_id, SubOrderDB.driver_gid == driver.gid).first()
     if not sub: raise HTTPException(status_code=404, detail="Sub-pedido não encontrado ou não atribuído.")
     sub.status = "A aguardar estafeta"
@@ -337,7 +345,7 @@ def accept_order(sub_order_id: int, driver_id: str, db: Session = Depends(get_db
     return {"message": "Aceite."}
 
 @router.post("/{sub_order_id}/reject")
-def reject_order(sub_order_id: int, driver_id: str, db: Session = Depends(get_db)):
+def reject_order(sub_order_id: int, driver_id: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     PLANO_RECOLHA_MULTI_RESTAURANTE.md, Fase 0.3 — endpoint que não existia: o app do
     estafeta (KomaPartner) chamava POST /drivers/{id}/orders/{id}/reject, que devolvia
@@ -351,6 +359,7 @@ def reject_order(sub_order_id: int, driver_id: str, db: Session = Depends(get_db
     ficar preso fora do pool de notificação.
     """
     driver = _get_driver_or_404(driver_id, db)
+    acesso.exigir_estafeta(driver, authorization, "reject_order")
     sub = db.query(SubOrderDB).filter(SubOrderDB.id == sub_order_id, SubOrderDB.driver_gid == driver.gid).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Sub-pedido não encontrado ou não atribuído.")
@@ -366,20 +375,9 @@ def reject_order(sub_order_id: int, driver_id: str, db: Session = Depends(get_db
 
     return {"message": "Recusado.", "sub_order_id": sub_order_id, "status": sub.status}
 
-@router.post("/{sub_order_id}/delivered")
-def mark_as_delivered(sub_order_id: int, db: Session = Depends(get_db)):
-    sub = db.query(SubOrderDB).filter(SubOrderDB.id == sub_order_id).first()
-    if not sub: raise HTTPException(status_code=404, detail="Sub-pedido não encontrado.")
-    sub.status = "Entregue"
-    
-    # Se todos os sub-pedidos do Master Order estiverem entregues, marcar Master como Entregue
-    master = sub.master_order
-    all_delivered = all(s.status == "Entregue" for s in master.sub_orders)
-    if all_delivered:
-        master.status = "Entregue"
-    
-    db.commit()
-    return {"message": "Entregue."}
+# POST /{sub_order_id}/delivered foi removida na revisão de segurança de 02/12/2026: marcava qualquer
+# sub-pedido como "Entregue" só pelo id (sequencial), sem estafeta nem código de entrega. Já não era
+# usada — a entrega conclui-se em /routes/{route_gid}/complete, com o código do cliente.
 
 
 # ─── Rotas agrupadas (PLANO_RECOLHA_MULTI_RESTAURANTE.md, Fase 3) ──────────────────────
@@ -417,10 +415,11 @@ def _normalize_code(code: Optional[str]) -> str:
 
 
 @router.get("/routes", response_model=List[dict])
-def get_driver_routes(driver_id: str, db: Session = Depends(get_db)):
+def get_driver_routes(driver_id: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """GET /drivers/routes?driver_id={id} — rotas ativas (OFFERED/ACCEPTED/IN_PROGRESS)
     atribuídas a este estafeta, com as paragens já sequenciadas pelo RouteSequencer."""
     driver = _get_driver_or_404(driver_id, db)
+    acesso.exigir_estafeta(driver, authorization, "get_driver_routes")
     routes = (
         db.query(DeliveryRouteDB)
         .filter(DeliveryRouteDB.driver_gid == driver.gid)
@@ -467,8 +466,9 @@ def get_driver_routes(driver_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/routes/{route_gid}/accept")
-def accept_route(route_gid: str, driver_id: str, db: Session = Depends(get_db)):
+def accept_route(route_gid: str, driver_id: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     driver = _get_driver_or_404(driver_id, db)
+    acesso.exigir_estafeta(driver, authorization, "accept_route")
     route = _get_driver_route_or_404(route_gid, driver, db)
     if route.status != "OFFERED":
         raise HTTPException(status_code=409, detail=f"Rota não está mais disponível (status atual: {route.status}).")
@@ -483,13 +483,14 @@ def accept_route(route_gid: str, driver_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/routes/{route_gid}/reject")
-def reject_route(route_gid: str, driver_id: str, db: Session = Depends(get_db)):
+def reject_route(route_gid: str, driver_id: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     Devolve os sub-pedidos da rota a "Em Preparo" para o worker de despacho os
     reconsiderar no próximo ciclo — não há mais estado em memória a limpar aqui (Fase 3,
     item 4): a atribuição vivia só em DeliveryRouteDB.
     """
     driver = _get_driver_or_404(driver_id, db)
+    acesso.exigir_estafeta(driver, authorization, "reject_route")
     route = _get_driver_route_or_404(route_gid, driver, db)
 
     route.status = "CANCELLED"
@@ -503,8 +504,9 @@ def reject_route(route_gid: str, driver_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/routes/{route_gid}/stops/{sub_order_id}/arrived")
-def mark_stop_arrived(route_gid: str, sub_order_id: int, driver_id: str, db: Session = Depends(get_db)):
+def mark_stop_arrived(route_gid: str, sub_order_id: int, driver_id: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     driver = _get_driver_or_404(driver_id, db)
+    acesso.exigir_estafeta(driver, authorization, "mark_stop_arrived")
     route = _get_driver_route_or_404(route_gid, driver, db)
     stop = _get_route_stop_or_404(route, sub_order_id, db)
     _ensure_stop_not_cancelled(stop)
@@ -515,8 +517,9 @@ def mark_stop_arrived(route_gid: str, sub_order_id: int, driver_id: str, db: Ses
 
 
 @router.post("/routes/{route_gid}/stops/{sub_order_id}/picked-up")
-def mark_stop_picked_up(route_gid: str, sub_order_id: int, driver_id: str, db: Session = Depends(get_db)):
+def mark_stop_picked_up(route_gid: str, sub_order_id: int, driver_id: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     driver = _get_driver_or_404(driver_id, db)
+    acesso.exigir_estafeta(driver, authorization, "mark_stop_picked_up")
     route = _get_driver_route_or_404(route_gid, driver, db)
     stop = _get_route_stop_or_404(route, sub_order_id, db)
     _ensure_stop_not_cancelled(stop)
@@ -536,6 +539,7 @@ def complete_route(
     driver_id: str,
     payload: Optional[RouteCompleteRequest] = None,
     db: Session = Depends(get_db),
+    authorization: Optional[str] = Header(None),
 ):
     """
     Conclui a entrega. Exige o código que o cliente mostra no app Koma (tracking_code do
@@ -543,6 +547,7 @@ def complete_route(
     como estão — não podem passar a "Entregue".
     """
     driver = _get_driver_or_404(driver_id, db)
+    acesso.exigir_estafeta(driver, authorization, "complete_route")
     route = _get_driver_route_or_404(route_gid, driver, db)
     close_cancelled_routes(db, [route])
     if route.status not in ("ACCEPTED", "IN_PROGRESS"):
@@ -575,8 +580,9 @@ def complete_route(
 
 
 @router.post("/location")
-def update_location(driver_id: str, payload: DriverLocationUpdate, db: Session = Depends(get_db)):
+def update_location(driver_id: str, payload: DriverLocationUpdate, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     driver = _get_driver_or_404(driver_id, db)
+    acesso.exigir_estafeta(driver, authorization, "update_location")
     driver.latitude = payload.latitude
     driver.longitude = payload.longitude
     driver.last_seen = datetime.now(timezone.utc)
@@ -585,7 +591,7 @@ def update_location(driver_id: str, payload: DriverLocationUpdate, db: Session =
 
 
 @router.post("/{driver_id}/fcm-token")
-def update_fcm_token(driver_id: str, payload: DriverFcmTokenUpdate, db: Session = Depends(get_db)):
+def update_fcm_token(driver_id: str, payload: DriverFcmTokenUpdate, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     PLANO_RECOLHA_MULTI_RESTAURANTE.md, Fase 5 — registra/atualiza o token FCM do
     dispositivo do estafeta, chamado pelo app após o login e sempre que o token for
@@ -593,12 +599,15 @@ def update_fcm_token(driver_id: str, payload: DriverFcmTokenUpdate, db: Session 
     via polling, sem o aviso instantâneo do push (ver services/push_notification_service.py).
     """
     driver = _get_driver_or_404(driver_id, db)
+    acesso.exigir_estafeta(driver, authorization, "update_fcm_token")
     driver.fcm_token = payload.token
     db.commit()
     return {"status": "ok"}
 
 
 @router.get("/{gid}", response_model=DriverProfileResponse)
-def get_driver_profile(gid: str, db: Session = Depends(get_db)):
+def get_driver_profile(gid: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """GET /drivers/{gid} — o app usa para saber se a conta já ficou ativa."""
-    return _get_driver_by_gid_or_404(gid, db)
+    driver = _get_driver_by_gid_or_404(gid, db)
+    acesso.exigir_estafeta(driver, authorization, "get_driver_profile")
+    return driver

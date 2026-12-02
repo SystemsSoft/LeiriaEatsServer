@@ -7,6 +7,7 @@ from datetime import datetime, timezone, timedelta
 import secrets
 import stripe
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Header
+from core import acesso
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
@@ -376,14 +377,111 @@ def _validar_itens_do_checkout(order_data: OrderRequest, db: Session) -> Optiona
     return None
 
 
+# ── Taxas do pedido ────────────────────────────────────────────────────────────────────────────
+# As taxas chegam da app (é ela que as mostra ao cliente antes de pagar), mas o servidor confere-as
+# com a MESMA regra da app — senão um pedido podia ir com taxas a 0 ou negativas (revisão de
+# segurança de 02/12/2026). Conferir em vez de recalcular: o cliente paga exatamente o que viu.
+#   • serviço: 5% do valor dos produtos, entre 0,49 € e 1,99 € (CartScreen/AiCartScreen);
+#   • entrega: um restaurante "principal" cobra a taxa normal (escalões ou zonas de entrega
+#     própria, _resolve_delivery_fee) e cada um dos outros a taxa de recolha pela distância até ele
+#     (presentation/util/MultiRestaurantDeliveryFee.kt na app);
+#   • recolha no balcão: sem taxa de entrega.
+_TOLERANCIA_TAXAS = 0.011
+
+
+def _taxa_de_servico(subtotal_produtos: float) -> float:
+    return min(max(subtotal_produtos * 0.05, 0.49), 1.99)
+
+
+def _taxa_de_recolha(distancia_km: float) -> float:
+    """Taxa por cada restaurante a mais na rota, pela distância até ao principal (igual à app)."""
+    for limite, taxa in ((1.0, 0.80), (2.0, 1.20), (3.0, 1.60), (4.0, 2.00), (5.0, 2.50)):
+        if distancia_km <= limite:
+            return taxa
+    return 3.00
+
+
+def _igual(a: float, b: float) -> bool:
+    return abs(a - b) <= _TOLERANCIA_TAXAS
+
+
+def _validar_taxas_do_checkout(order_data: OrderRequest, db: Session) -> Optional[str]:
+    """Mensagem de erro se as taxas vindas da app não forem as que a regra dá."""
+    erro_generico = "As taxas do pedido mudaram. Volte à sacola e tente de novo."
+    taxas = [s.delivery_fee for s in order_data.sub_orders] + [order_data.total_delivery_fee,
+                                                               order_data.total_service_fee]
+    if any(t is None or not math.isfinite(t) or t < 0 for t in taxas):
+        return "Taxas inválidas no pedido."
+
+    restaurantes = [RestaurantRepository.get_by_gid(db, s.restaurant_gid) for s in order_data.sub_orders]
+    subtotal = 0.0
+    for sub in order_data.sub_orders:
+        for item in sub.items:
+            produto = db.query(ProductDB).filter(ProductDB.gid == item.product_gid).first()
+            subtotal += (produto.price if produto else 0.0) * item.quantity
+    if not _igual(order_data.total_service_fee, _taxa_de_servico(subtotal)):
+        print(f"🚫 [Checkout] Taxa de serviço {order_data.total_service_fee} ≠ {_taxa_de_servico(subtotal):.2f}")
+        return erro_generico
+    if not _igual(order_data.total_delivery_fee, sum(s.delivery_fee for s in order_data.sub_orders)):
+        print("🚫 [Checkout] total_delivery_fee não é a soma das taxas dos sub-pedidos")
+        return erro_generico
+
+    if (order_data.delivery_type or "delivery").lower() == "pickup":
+        return None if all(_igual(s.delivery_fee, 0.0) for s in order_data.sub_orders) else erro_generico
+
+    lat, lon = order_data.delivery_latitude, order_data.delivery_longitude
+    if lat is None or lon is None:
+        return "Para entrega, escolha a morada no mapa: precisamos da localização para calcular a taxa."
+
+    def tem_coordenadas(r) -> bool:
+        return r is not None and r.latitude is not None and r.longitude is not None
+
+    def normal(r) -> Optional[float]:
+        if not tem_coordenadas(r):
+            return 0.0  # restaurante sem localização: a app também não consegue calcular (cobra 0)
+        return _resolve_delivery_fee(db=db, restaurant=r,
+                                     distance_km=_haversine_km(lat, lon, r.latitude, r.longitude))["delivery_fee"]
+
+    # Algum restaurante tem de ser o principal (taxa normal) e os outros a recolha até ele.
+    erro_area = None
+    normais = []
+    for k, principal in enumerate(restaurantes):
+        try:
+            taxa_normal = normal(principal)
+        except HTTPException as e:  # o cliente está fora da área de entrega deste restaurante
+            erro_area = e.detail
+            normais.append(None)
+            continue
+        normais.append(taxa_normal)
+        if not _igual(order_data.sub_orders[k].delivery_fee, taxa_normal):
+            continue
+        ok = True
+        for i, (sub, r) in enumerate(zip(order_data.sub_orders, restaurantes)):
+            if i == k:
+                continue
+            if tem_coordenadas(r) and tem_coordenadas(principal):
+                esperado = _taxa_de_recolha(_haversine_km(principal.latitude, principal.longitude, r.latitude, r.longitude))
+            else:
+                esperado = 0.0
+            if not _igual(sub.delivery_fee, esperado):
+                ok = False
+                break
+        if ok:
+            return None
+    print(f"🚫 [Checkout] Taxas de entrega {[s.delivery_fee for s in order_data.sub_orders]} ≠ regra (normais {normais})")
+    return erro_area if erro_area and all(n is None for n in normais) else erro_generico
+
+
 @router.post("/orders/initiate-checkout")
-def initiate_order_and_create_checkout_session(order_data: OrderRequest, db: Session = Depends(get_db)):
+def initiate_order_and_create_checkout_session(order_data: OrderRequest, db: Session = Depends(get_db),
+                                               authorization: Optional[str] = Header(None)):
     """
     Cria pedido Master com seus respectivos Sub-Pedidos por restaurante.
     - Suporta múltiplos restaurantes num único checkout.
     - Se houver cartão salvo e save_payment_method=true, tenta cobrança automática.
     """
     print(f"🛒 [Checkout] Iniciando checkout único para user: {order_data.user_id}")
+    acesso.exigir_cliente(order_data.user_id, authorization, "checkout")
 
     # ── 0. Validação de restaurantes ────────────────────────────────────────
     # Gate de negócio (PLANO_LIMITE_RESTAURANTES.md, Fase 1.2) — é a ÚNICA camada
@@ -415,6 +513,10 @@ def initiate_order_and_create_checkout_session(order_data: OrderRequest, db: Ses
     if erro_itens:
         raise HTTPException(status_code=400, detail=erro_itens)
 
+    erro_taxas = _validar_taxas_do_checkout(order_data, db)
+    if erro_taxas:
+        raise HTTPException(status_code=400, detail=erro_taxas)
+
     from ulid import ULID
     master_order_gid = order_data.gid if order_data.gid else str(ULID())
 
@@ -422,9 +524,14 @@ def initiate_order_and_create_checkout_session(order_data: OrderRequest, db: Ses
     # Para o SDK Nativo (PaymentSheet), precisamos SEMPRE de um Customer ID
     stripe_customer_id = None
     
-    existing_saved_method = db.query(SavedPaymentMethodDB).filter(
-        SavedPaymentMethodDB.user_id == order_data.user_id
-    ).order_by(SavedPaymentMethodDB.id.desc()).first()
+    # O cliente Stripe com os cartões guardados SÓ é reutilizado com o token deste cliente: com o
+    # user_id apenas, qualquer pessoa recebia uma ephemeral key desse cliente e pagava com os cartões
+    # dele (revisão de segurança de 02/12/2026). Sem token, cliente Stripe novo (cartão pedido de novo).
+    existing_saved_method = None
+    if acesso.cliente_autenticado(order_data.user_id, authorization):
+        existing_saved_method = db.query(SavedPaymentMethodDB).filter(
+            SavedPaymentMethodDB.user_id == order_data.user_id
+        ).order_by(SavedPaymentMethodDB.id.desc()).first()
 
     if existing_saved_method:
         stripe_customer_id = existing_saved_method.stripe_customer_id
@@ -618,7 +725,8 @@ def initiate_order_and_create_checkout_session(order_data: OrderRequest, db: Ses
 
 
 @router.get("/orders/customer/{user_id}", response_model=List[OrderResponse])
-def get_customer_orders(user_id: str, db: Session = Depends(get_db)):
+def get_customer_orders(user_id: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
+    acesso.exigir_cliente(user_id, authorization, "get_customer_orders")
     try:
         print(f"👤 Buscando histórico de: {user_id}")
 
@@ -685,13 +793,14 @@ def get_customer_orders(user_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/orders/{gid}", response_model=List[SubOrderResponse])
-def get_restaurant_orders(gid: str, db: Session = Depends(get_db)):
+def get_restaurant_orders(gid: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     try:
         print(f"🔎 Buscando pedidos para o Restaurante GID {gid}")
 
         restaurant = RestaurantRepository.get_by_gid(db, gid)
         if not restaurant:
             raise HTTPException(status_code=404, detail="Restaurante não encontrado")
+        acesso.exigir_restaurante(restaurant, authorization, "get_restaurant_orders")
 
         from sqlalchemy.orm import joinedload
         # Busca apenas os sub-pedidos deste restaurante
@@ -729,6 +838,8 @@ def get_restaurant_orders(gid: str, db: Session = Depends(get_db)):
             ))
 
         return result
+    except HTTPException:
+        raise  # 404/401/403 seguem tal como são (antes viravam 500)
     except Exception as e:
         print(f"❌ Erro em get_restaurant_orders: {e}")
         import traceback
@@ -801,7 +912,7 @@ def _ja_tem_estafeta_ou_saiu(sub: SubOrderDB) -> bool:
 
 
 @router.post("/orders/{order_id}/cancel")
-def cancel_order_and_refund(order_id: int, db: Session = Depends(get_db)):
+def cancel_order_and_refund(order_id: int, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     Cancela um pedido e processa o reembolso automático ao cliente via Stripe.
 
@@ -818,6 +929,7 @@ def cancel_order_and_refund(order_id: int, db: Session = Depends(get_db)):
     order = db.query(OrderDB).filter(OrderDB.id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Pedido não encontrado")
+    acesso.exigir_cliente(order.user_id, authorization, "cancel_order_and_refund")
 
     if order.status == "Cancelado":
         raise HTTPException(status_code=400, detail="Pedido já está cancelado")
@@ -950,7 +1062,7 @@ def cancel_order_and_refund(order_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/orders/sub-order/{gid}/cancel")
-def cancel_sub_order_and_partial_refund(gid: str, db: Session = Depends(get_db)):
+def cancel_sub_order_and_partial_refund(gid: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     Cancela apenas um sub-pedido específico de um restaurante via GID e processa o 
     reembolso parcial proporcional ao valor desse restaurante.
@@ -960,6 +1072,7 @@ def cancel_sub_order_and_partial_refund(gid: str, db: Session = Depends(get_db))
     sub = db.query(SubOrderDB).filter(SubOrderDB.gid == gid).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Sub-pedido não encontrado")
+    acesso.exigir_restaurante(RestaurantRepository.get_by_gid(db, sub.restaurant_gid), authorization, "cancel_sub_order_and_partial_refund")
 
     if sub.status == "Cancelado":
         raise HTTPException(status_code=400, detail="Sub-pedido já está cancelado")
@@ -1102,7 +1215,7 @@ def cancel_sub_order_and_partial_refund(gid: str, db: Session = Depends(get_db))
 
 
 @router.patch("/orders/{order_id}/base_time")
-def update_base_time(order_id: int, payload: dict, db: Session = Depends(get_db)):
+def update_base_time(order_id: int, payload: dict, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     PLANO_RECOLHA_MULTI_RESTAURANTE.md, Fase 0.1 — `order_id` aqui é o id NUMÉRICO do
     SUB-PEDIDO, não do pedido master: é o valor que o app do restaurante recebe como
@@ -1118,13 +1231,14 @@ def update_base_time(order_id: int, payload: dict, db: Session = Depends(get_db)
     sub = db.query(SubOrderDB).filter(SubOrderDB.id == order_id).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Sub-pedido não encontrado")
+    acesso.exigir_restaurante(RestaurantRepository.get_by_gid(db, sub.restaurant_gid), authorization, "update_base_time")
     sub.base_time = payload["base_time"]
     db.commit()
     return {"order_id": order_id, "base_time": sub.base_time}
 
 
 @router.post("/orders/{order_id}/ready")
-def mark_sub_order_ready(order_id: int, db: Session = Depends(get_db)):
+def mark_sub_order_ready(order_id: int, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     PLANO_RECOLHA_MULTI_RESTAURANTE.md, Fase 2 — botão "Pedido pronto" do KomaRestaurant.
     `order_id` é o id numérico do sub-pedido (mesma convenção de base_time/reset-delivery).
@@ -1140,6 +1254,7 @@ def mark_sub_order_ready(order_id: int, db: Session = Depends(get_db)):
     sub = db.query(SubOrderDB).filter(SubOrderDB.id == order_id).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Sub-pedido não encontrado")
+    acesso.exigir_restaurante(RestaurantRepository.get_by_gid(db, sub.restaurant_gid), authorization, "mark_sub_order_ready")
     if sub.ready_at is None:
         sub.ready_at = datetime.now(timezone.utc)
         db.commit()
@@ -1147,7 +1262,7 @@ def mark_sub_order_ready(order_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/orders/{order_id}/reset-delivery")
-def reset_order_delivery(order_id: int, db: Session = Depends(get_db)):
+def reset_order_delivery(order_id: int, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     Remove o estafeta atual de um sub-pedido e reinicia a busca.
 
@@ -1163,6 +1278,7 @@ def reset_order_delivery(order_id: int, db: Session = Depends(get_db)):
     sub = db.query(SubOrderDB).filter(SubOrderDB.id == order_id).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Sub-pedido não encontrado")
+    acesso.exigir_restaurante(RestaurantRepository.get_by_gid(db, sub.restaurant_gid), authorization, "reset_order_delivery")
 
     # Armazena o estafeta anterior para log
     previous_driver = sub.driver_name or (f"GID {sub.driver_gid}" if sub.driver_gid else "nenhum")
@@ -1195,16 +1311,24 @@ def reset_order_delivery(order_id: int, db: Session = Depends(get_db)):
 
 
 @router.put("/orders/{order_id}/status", response_model=OrderStatusResponse)
-def update_order_status(order_id: int, status_data: OrderStatusUpdate, db: Session = Depends(get_db)):
+def update_order_status(order_id: int, status_data: OrderStatusUpdate, db: Session = Depends(get_db),
+                        authorization: Optional[str] = Header(None)):
     print(f"🔄 Atualizando pedido #{order_id} para: {status_data.status}")
 
     order = db.query(OrderDB).filter(OrderDB.id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Pedido não encontrado")
+    acesso.exigir_cliente(order.user_id, authorization, "update_order_status")
+
+    # Esta rota é a do cliente (o "recebi" da app). O estado do pedido principal segue os
+    # sub-pedidos (core/status_pedido); os restaurantes mudam os deles em /orders/sub-order/....
+    # Antes aceitava qualquer texto de qualquer pessoa (revisão de segurança de 02/12/2026).
+    if status_data.status not in ("Entregue", "Cancelado"):
+        raise HTTPException(status_code=400, detail="Estado não permitido.")
 
     if status_data.status == "Cancelado":
         # Se cancelar o master, usa a lógica de cancelamento total
-        return cancel_order_and_refund(order_id, db)
+        return cancel_order_and_refund(order_id, db, authorization)
 
     order.status = status_data.status
     db.commit()
@@ -1301,7 +1425,7 @@ def _liquidar_pedido_se_todos_responderam(master: OrderDB, db: Session) -> Dict:
 
 
 @router.post("/orders/sub-order/{gid}/accept")
-def accept_sub_order(gid: str, db: Session = Depends(get_db)):
+def accept_sub_order(gid: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     PLANO_PAGAMENTO_2_ETAPAS.md, Fase 2.1 — o restaurante aceita o sub-pedido.
 
@@ -1319,6 +1443,7 @@ def accept_sub_order(gid: str, db: Session = Depends(get_db)):
     sub = db.query(SubOrderDB).filter(SubOrderDB.gid == gid).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Sub-pedido não encontrado")
+    acesso.exigir_restaurante(RestaurantRepository.get_by_gid(db, sub.restaurant_gid), authorization, "accept_sub_order")
 
     # Trava a linha do master ANTES de validar/decidir — sem isto, dois restaurantes
     # respondendo ao mesmo tempo poderiam ambos ver "todos responderam" e tentar
@@ -1360,7 +1485,7 @@ def accept_sub_order(gid: str, db: Session = Depends(get_db)):
 
 
 @router.post("/orders/sub-order/{gid}/decline")
-def decline_sub_order(gid: str, payload: Optional[dict] = None, db: Session = Depends(get_db)):
+def decline_sub_order(gid: str, payload: Optional[dict] = None, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     PLANO_PAGAMENTO_2_ETAPAS.md, Fase 2.1/2.2 — o restaurante recusa o sub-pedido.
 
@@ -1380,6 +1505,7 @@ def decline_sub_order(gid: str, payload: Optional[dict] = None, db: Session = De
     sub = db.query(SubOrderDB).filter(SubOrderDB.gid == gid).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Sub-pedido não encontrado")
+    acesso.exigir_restaurante(RestaurantRepository.get_by_gid(db, sub.restaurant_gid), authorization, "decline_sub_order")
 
     master = db.query(OrderDB).filter(OrderDB.gid == sub.master_order_gid).with_for_update().first()
     if not master:
@@ -1420,7 +1546,7 @@ def decline_sub_order(gid: str, payload: Optional[dict] = None, db: Session = De
 
 
 @router.put("/orders/sub-order/{gid}/status", response_model=OrderStatusResponse)
-def update_sub_order_status(gid: str, status_data: OrderStatusUpdate, db: Session = Depends(get_db)):
+def update_sub_order_status(gid: str, status_data: OrderStatusUpdate, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     Atualiza o status de um sub-pedido específico via GID (usado pelo restaurante).
     """
@@ -1429,6 +1555,7 @@ def update_sub_order_status(gid: str, status_data: OrderStatusUpdate, db: Sessio
     sub = db.query(SubOrderDB).filter(SubOrderDB.gid == gid).first()
     if not sub:
         raise HTTPException(status_code=404, detail="Sub-pedido não encontrado")
+    acesso.exigir_restaurante(RestaurantRepository.get_by_gid(db, sub.restaurant_gid), authorization, "update_sub_order_status")
 
     # O restaurante só grava os estados do seu lado; os do estafeta ("Oferta enviada", "A aguardar
     # estafeta", "A caminho") vêm do despacho e da app do estafeta. Antes aceitava qualquer texto.
@@ -1586,7 +1713,12 @@ async def stripe_webhook(request: Request, background_tasks: BackgroundTasks, st
 
     print(f"🔔 Webhook recebido. Signature: {stripe_signature[:20] if stripe_signature else 'None'}...")
 
-    webhook_secret = config.settings.STRIPE_WEBHOOK_SECRET or config.settings.STRIPE_API_KEY
+    # Só o segredo do webhook (whsec_...). Antes caía na chave secreta da API, que não serve para
+    # assinar eventos e mascarava a falta da configuração.
+    webhook_secret = config.settings.STRIPE_WEBHOOK_SECRET
+    if not webhook_secret:
+        print("❌ Webhook recusado: STRIPE_WEBHOOK_SECRET não está configurado no .env")
+        raise HTTPException(status_code=503, detail="Webhook não configurado")
 
     if not stripe_signature:
         raise HTTPException(status_code=400, detail="Cabeçalho Stripe-Signature ausente")
@@ -1913,12 +2045,18 @@ async def stripe_webhook(request: Request, background_tasks: BackgroundTasks, st
 
 
 @router.get("/users/{user_id}/saved-payment-methods")
-def get_user_saved_payment_methods(user_id: str, db: Session = Depends(get_db)):
+def get_user_saved_payment_methods(user_id: str, db: Session = Depends(get_db),
+                                   authorization: Optional[str] = Header(None)):
     """
     Retorna todos os métodos de pagamento salvos do usuário.
     Útil para o app verificar antes de tentar pagamento automático.
     """
     print(f"💳 Buscando métodos de pagamento salvos para user: {user_id}")
+
+    # Só com o token deste cliente — o user_id sozinho era fácil de adivinhar ("U-" + 5 dígitos).
+    # Sem token (apps antigas) a lista vem vazia: o checkout pede o cartão de novo.
+    if not acesso.cliente_autenticado(user_id, authorization):
+        return {"has_saved_methods": False, "methods": []}
 
     saved_methods = db.query(SavedPaymentMethodDB).filter(
         SavedPaymentMethodDB.user_id == user_id
@@ -1949,10 +2087,13 @@ def get_user_saved_payment_methods(user_id: str, db: Session = Depends(get_db)):
 
 
 @router.delete("/users/{user_id}/saved-payment-methods/{method_id}")
-def delete_saved_payment_method(user_id: str, method_id: int, db: Session = Depends(get_db)):
+def delete_saved_payment_method(user_id: str, method_id: int, db: Session = Depends(get_db),
+                                authorization: Optional[str] = Header(None)):
     """
     Deleta um método de pagamento salvo do usuário.
     """
+    if not acesso.cliente_autenticado(user_id, authorization):
+        raise HTTPException(status_code=401, detail="Sessão em falta. Atualize a app.")
     print(f"🗑️ Deletando método {method_id} do user: {user_id}")
 
     saved_method = db.query(SavedPaymentMethodDB).filter(
@@ -1978,13 +2119,14 @@ def delete_saved_payment_method(user_id: str, method_id: int, db: Session = Depe
 
 
 @router.get("/restaurant/{gid}/finance-summary")
-def get_restaurant_finance_summary(gid: str, db: Session = Depends(get_db)):
+def get_restaurant_finance_summary(gid: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     print(f"💰 Buscando resumo financeiro para o Restaurante GID: {gid}")
 
     restaurant = RestaurantRepository.get_by_gid(db, gid)
 
     if not restaurant or not restaurant.stripe_account_id:
         raise HTTPException(status_code=404, detail="Restaurante não configurado para pagamentos.")
+    acesso.exigir_restaurante(restaurant, authorization, "get_restaurant_finance_summary")
 
     try:
         # 1. Busca os saldos atuais
@@ -2344,7 +2486,7 @@ def payment_success(order_id: Optional[int] = None):
 
 
 @router.post("/orders/ratings")
-def submit_order_ratings(payload: RatingRequest, db: Session = Depends(get_db)):
+def submit_order_ratings(payload: RatingRequest, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     Recebe as avaliações dos produtos de um pedido.
     Calcula e atualiza o rating médio de cada produto avaliado.
@@ -2355,6 +2497,7 @@ def submit_order_ratings(payload: RatingRequest, db: Session = Depends(get_db)):
     order = db.query(OrderDB).filter(OrderDB.id == order_id_int).first()
     if not order:
         raise HTTPException(status_code=404, detail="Pedido não encontrado")
+    acesso.exigir_cliente(order.user_id, authorization, "submit_order_ratings")
 
     restaurant = RestaurantRepository.get_by_gid(db, payload.restaurant_gid)
     # Verifica se este restaurante faz parte do pedido Master através de uma Sub-Order

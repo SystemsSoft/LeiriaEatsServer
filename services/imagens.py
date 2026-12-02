@@ -34,6 +34,17 @@ def _webp(imagem: Image.Image, lado_maximo: int, qualidade: int) -> bytes:
     return saida.getvalue()
 
 
+def e_imagem(conteudo: bytes) -> bool:
+    """True se o Pillow reconhecer o conteúdo como imagem (JPEG, PNG, WebP, GIF...; HEIC não, sem o pillow-heif).
+    SVG, PDF, HTML e afins não passam: o upload só aceita imagens (revisão de 02/12/2026)."""
+    try:
+        with Image.open(BytesIO(conteudo)) as imagem:
+            imagem.verify()
+        return True
+    except Exception:  # noqa: BLE001 — qualquer falha a abrir = não é uma imagem
+        return False
+
+
 def gerar_versoes(conteudo: bytes) -> Optional[Tuple[bytes, bytes]]:
     """(grande, miniatura) em WebP, ou None se o conteúdo não for uma imagem que o Pillow abra."""
     try:

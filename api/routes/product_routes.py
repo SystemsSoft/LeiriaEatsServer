@@ -1,9 +1,10 @@
 # Arquivo: api/routes/product_routes.py
-from typing import List
-from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
+from typing import List, Optional
+from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, Header
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
+from core import acesso
 from core.database import get_db
 # 1. IMPORTAMOS O MODELO DE BANCO CORRETO
 from core.sql_models import ProductDB, RestaurantDB, ProductRatingDB
@@ -17,7 +18,7 @@ router = APIRouter()
 
 # --- CRIAR ---
 @router.post("/product", response_model=ProductResponse, status_code=201)
-def create_product(product_data: ProductCreateRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def create_product(product_data: ProductCreateRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     print(f"🍔 Criando produto: {product_data.name}")
 
     # Pega o GID de qualquer um dos campos (preferência para restaurant_gid)
@@ -34,6 +35,7 @@ def create_product(product_data: ProductCreateRequest, background_tasks: Backgro
 
     if not restaurant:
         raise HTTPException(status_code=404, detail="Restaurante não encontrado.")
+    acesso.exigir_restaurante(restaurant, authorization, "create_product")
 
     # Cria o objeto ProductDB (Banco de Dados)
     new_product = ProductDB(
@@ -120,11 +122,12 @@ def get_products_by_restaurant(gid: str, db: Session = Depends(get_db)):
 
 # --- ATUALIZAR ---
 @router.put("/product/{gid}", response_model=ProductResponse)
-def update_product(gid: str, product_data: ProductCreateRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def update_product(gid: str, product_data: ProductCreateRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     db_product = db.query(ProductDB).filter(ProductDB.gid == gid).first()
 
     if not db_product:
         raise HTTPException(status_code=404, detail="Produto não encontrado")
+    acesso.exigir_restaurante(db.get(RestaurantDB, db_product.restaurant_id), authorization, "update_product")
 
     db_product.name = product_data.name
     db_product.description = product_data.description
@@ -170,11 +173,12 @@ def update_product(gid: str, product_data: ProductCreateRequest, background_task
 
 # --- DELETAR ---
 @router.delete("/product/{gid}")
-def delete_product(gid: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def delete_product(gid: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     db_product = db.query(ProductDB).filter(ProductDB.gid == gid).first()
 
     if not db_product:
         raise HTTPException(status_code=404, detail="Produto não encontrado")
+    acesso.exigir_restaurante(db.get(RestaurantDB, db_product.restaurant_id), authorization, "delete_product")
 
     # Captura o id ANTES do delete+commit — depois do commit o objeto fica expirado e
     # acessar db_product.id disparava um novo SELECT por um produto que já não existe.

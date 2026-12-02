@@ -1,19 +1,29 @@
 import os
+from urllib.parse import quote_plus
 
 from sqlalchemy import create_engine
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# Ligação à base de dados: tudo do .env. A senha NUNCA no código — esteve aqui escrita até à revisão
+# de segurança de 02/12/2026 (e no histórico do git, que esteve público), por isso tem de ser trocada na Lightsail.
 
 
-DB_USER = "dbmasteruser"
-DB_PASS = "dbmasteruser"
-DB_HOST = "ls-a35b39571f98371c2c19d0e57d94c462a12f839b.c30kaeycgg6x.eu-south-2.rds.amazonaws.com"
-DB_PORT = "3306"
-DB_NAME = "KomaDB"
+DB_USER = os.getenv("DB_USER", "dbmasteruser")
+DB_PASS = os.getenv("DB_PASS", "")
+DB_HOST = os.getenv("DB_HOST", "ls-a35b39571f98371c2c19d0e57d94c462a12f839b.c30kaeycgg6x.eu-south-2.rds.amazonaws.com")
+DB_PORT = os.getenv("DB_PORT", "3306")
+DB_NAME = os.getenv("DB_NAME", "KomaDB")
+
+if not DB_PASS:
+    print("⚠️ AVISO: DB_PASS não está no .env — a ligação à base de dados vai falhar.")
 
 # String de Conexão no formato Python (SQLAlchemy)
 # Sintaxe: mysql+pymysql://usuario:senha@host:porta/nome_banco
-SQLALCHEMY_DATABASE_URL = f"mysql+pymysql://{DB_USER}:{DB_PASS}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+SQLALCHEMY_DATABASE_URL = f"mysql+pymysql://{DB_USER}:{quote_plus(DB_PASS)}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
 
 # --- CRIAÇÃO DA ENGINE ---
 # pool_recycle é importante para conexões AWS que caem por inatividade

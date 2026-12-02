@@ -3,12 +3,19 @@ from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.orm import Session
 from starlette import status
 
+from core import acesso
 from core.database import get_db
 from repositories.restaurant_repo import RestaurantRepository
 from schemas.auth import LoginRequest, LoginResponse
 from schemas.company import CompanyCreateRequest
 
 router = APIRouter()
+
+
+def _token(restaurante) -> str:
+    # Depois do login (que pode ter convertido a senha antiga para PBKDF2): a versão do token
+    # segue a senha guardada agora.
+    return acesso.emitir(acesso.RESTAURANTE, restaurante.gid, acesso.versao_da_senha(restaurante.password))
 
 
 @router.post("/login", response_model=LoginResponse)
@@ -36,7 +43,8 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
                 "gid": user.gid if user.gid else "",
                 "name": user.name,
                 "message": "Cadastro criado. Ative os pagamentos para começar a receber pedidos.",
-                "stripe_pending": True
+                "stripe_pending": True,
+                "token": _token(user)
             }
 
         return {
@@ -53,7 +61,8 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
         "restaurant_id": user.id,
         "gid": user.gid if user.gid else "",
         "name": user.name,
-        "message": "Login realizado com sucesso"
+        "message": "Login realizado com sucesso",
+        "token": _token(user)
     }
 
 
@@ -68,7 +77,9 @@ def create_company(company: CompanyCreateRequest, db: Session = Depends(get_db))
         return {
             "message": "Restaurante criado com sucesso!",
             "id": new_restaurant.id,
-            "login": new_restaurant.login
+            "login": new_restaurant.login,
+            "gid": new_restaurant.gid,
+            "token": _token(new_restaurant),
         }
     except Exception as e:
         print(f"❌ Erro ao criar empresa: {e}")

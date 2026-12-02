@@ -95,6 +95,8 @@ class DriverLoginResponse(BaseModel):
     status: Optional[str] = None
     profile_complete: bool = False
     message: Optional[str] = None
+    # Token de acesso (core/acesso.py), enviado pelo KomaPartner em "Authorization: Bearer ...".
+    token: Optional[str] = None
 
 
 # ──────────────────────────────────────────────────────────────

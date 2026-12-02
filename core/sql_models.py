@@ -283,6 +283,21 @@ class RouteStopDB(Base):
     __table_args__ = (UniqueConstraint("route_gid", "sub_order_gid", name="uq_route_sub_order"),)
 
 
+class ClienteAppDB(Base):
+    """Cliente da app KomaAi registado no servidor (revisão de segurança de 02/12/2026).
+
+    Antes o id era inventado pela app ("U-" + 5 dígitos) e bastava sabê-lo para ver os pedidos e
+    usar os cartões guardados de outra pessoa. Agora o servidor dá o id e um token
+    (core/acesso.py) em /clientes/registo. Ids antigos "U-xxxxx" podem ser reclamados UMA vez
+    (o aparelho que já os usava fica com o histórico); depois disso, só com o token.
+    """
+    __tablename__ = "clientes_app"
+
+    user_id = Column(String(64), primary_key=True)
+    criado_em = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    id_antigo_reclamado = Column(Boolean, nullable=False, default=False)
+
+
 class SavedPaymentMethodDB(Base):
     __tablename__ = "saved_payment_methods"
 

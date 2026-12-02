@@ -207,7 +207,7 @@ curl http://localhost:8000/chat/status
 ### **API Key já configurada:**
 ```python
 # core/config.py
-GEMINI_API_KEY = "AIzaSyAb8RN6I17YwHHjUJk2L3aVv4qdL4ngTGC-lldRlyNSCJHdBVyw"
+GEMINI_API_KEY = "<GEMINI_API_KEY no .env>-lldRlyNSCJHdBVyw"
 ```
 
 ### **Para usar sua própria key:**

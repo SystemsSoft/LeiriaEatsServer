@@ -171,12 +171,14 @@ class Mundo:
             "user_id": "U-CLIENTE", "user_name": "Cliente", "user_address": "Rua do Cliente 1",
             "user_phone": "912345678", "tracking_code": "482913577", "delivery_type": "delivery",
             "delivery_latitude": 39.7480, "delivery_longitude": -8.8120,
-            "total_delivery_fee": 3.5, "total_service_fee": 1.0,
+            # Taxas pela regra da app (e conferidas pelo servidor): A é o principal (cliente a
+            # 0,62 km → 1,99 €), B paga a recolha (0,34 km de A → 0,80 €); serviço 5% de 30 € = 1,50 €.
+            "total_delivery_fee": 2.79, "total_service_fee": 1.5,
             "sub_orders": [
                 {"restaurant_gid": "R-A", "restaurant_name": "Pizzaria A", "restaurant_category": "Pizzaria",
-                 "items": [{"product_gid": "P-A", "quantity": 1}], "delivery_fee": 1.75, "base_time": 15},
+                 "items": [{"product_gid": "P-A", "quantity": 1}], "delivery_fee": 1.99, "base_time": 15},
                 {"restaurant_gid": "R-B", "restaurant_name": "Sushi B", "restaurant_category": "Japonesa",
-                 "items": [{"product_gid": "P-B", "quantity": 1}], "delivery_fee": 1.75, "base_time": 15},
+                 "items": [{"product_gid": "P-B", "quantity": 1}], "delivery_fee": 0.80, "base_time": 15},
             ],
         }
         corpo.update(extra)
@@ -273,7 +275,7 @@ def cenario_caminho_feliz():
                 f"código de entrega devia ser gerado pelo servidor, ficou {codigo!r}")
         cliente = next(x for x in m.c.get("/orders/customer/U-CLIENTE").json() if x["id"] == oid)
         esperar(cliente.get("tracking_code") == codigo, "a app do cliente não recebe o código gerado pelo servidor")
-        assert pi["amount"] == round((12 + 18 + 3.5 + 1.0) * 100), pi["amount"]
+        assert pi["amount"] == round((12 + 18 + 2.79 + 1.5) * 100), pi["amount"]
         assert m.estados(oid) == ("PENDING_PAYMENT", {"R-A": "PENDING_PAYMENT", "R-B": "PENDING_PAYMENT"})
         coluna = m.vista_restaurante("R-A", oid)
         esperar(coluna == "fora da lista" or coluna.startswith("sem coluna"),
@@ -371,7 +373,7 @@ def cenario_um_recusa():
         cap = st.contar("PaymentIntent.capture")
         print("estados:", m.estados(oid), "| captura:", cap[0].get("amount_to_capture") if cap else None,
               "| cliente:", m.vista_cliente(oid))
-        esperado = round((12 + 1.75 + 1.0) * 100)
+        esperado = round((12 + 1.99 + 1.5) * 100)
         esperar(cap and cap[0].get("amount_to_capture") == esperado,
                 f"captura parcial devia ser {esperado} (pizza + entrega de A + serviço), foi "
                 f"{cap[0].get('amount_to_capture') if cap else None}")
@@ -439,8 +441,24 @@ def cenario_abusos_no_checkout():
                                     "items": [{"product_gid": "P-B", "quantity": 1}], "delivery_fee": 0, "base_time": 15}])
         if r.status_code == 200:
             valor = st.contar("PaymentIntent.create")[-1]["amount"]
-            conhecida(f"checkout aceita taxas de entrega e de serviço a 0 vindas da app: cobrou {valor} cêntimos "
-                      f"(só produtos) — falta decidir a regra de cálculo das taxas no servidor")
+            brecha(f"checkout aceita taxas de entrega e de serviço a 0 vindas da app: cobrou {valor} cêntimos")
+        else:
+            print(f"  taxas a 0 vindas da app: recusadas ({r.status_code}: {r.json().get('detail')})")
+        r = m.checkout(total_delivery_fee=-10, sub_orders=[
+            {"restaurant_gid": "R-A", "restaurant_name": "Pizzaria A", "restaurant_category": "Pizzaria",
+             "items": [{"product_gid": "P-A", "quantity": 1}], "delivery_fee": -10, "base_time": 15}])
+        if r.status_code == 200:
+            brecha(f"checkout aceita taxa de entrega negativa (cobrou {st.contar('PaymentIntent.create')[-1]['amount']} cêntimos)")
+        else:
+            print(f"  taxa negativa: recusada ({r.status_code})")
+        r = m.checkout(delivery_latitude=None, delivery_longitude=None, total_delivery_fee=0, sub_orders=[
+            {"restaurant_gid": "R-A", "restaurant_name": "Pizzaria A", "restaurant_category": "Pizzaria",
+             "items": [{"product_gid": "P-A", "quantity": 1}], "delivery_fee": 0, "base_time": 15}],
+            total_service_fee=0.6)
+        if r.status_code == 200:
+            brecha("entrega sem coordenadas do cliente aceite com taxa 0")
+        else:
+            print(f"  entrega sem coordenadas: recusada ({r.status_code}: {r.json().get('detail')})")
         r = m.checkout(tracking_code="")
         if r.status_code == 200:
             oid = r.json()["order_id"]

@@ -19,7 +19,7 @@ import os
 
 
 from api.routes import product_routes, search_routes, chat_routes, order_routes, auth_routes, upload_routes, \
-    company_routes, catalogo_routes
+    company_routes, catalogo_routes, cliente_routes
 from api.routes import drivers as driver_routes
 from services.courier_notification_service import courier_notification_worker
 
@@ -42,20 +42,20 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         caminho = " → ".join(str(parte) for parte in erro.get("loc", []))
         mensagem = erro.get("msg", "Erro desconhecido")
         tipo = erro.get("type", "")
-        valor_recebido = erro.get("input", "—")
 
+        # O valor recebido NÃO é devolvido nem registado: num login ou cadastro malformado podia
+        # ser a senha, um telefone ou uma morada (revisão de segurança de 02/12/2026).
         erros_formatados.append({
             "campo":    caminho,
             "problema": mensagem,
             "tipo":     tipo,
-            "recebido": str(valor_recebido),
         })
 
     # Imprime no terminal para facilitar o debug
     print("❌ Erro 422 – Falha na validação do pedido:")
     print(f"   Rota: {request.method} {request.url.path}")
     for e in erros_formatados:
-        print(f"   • [{e['campo']}] {e['problema']} (tipo={e['tipo']}, recebido={e['recebido']})")
+        print(f"   • [{e['campo']}] {e['problema']} (tipo={e['tipo']})")
 
     return JSONResponse(
         status_code=422,
@@ -93,6 +93,7 @@ app.include_router(upload_routes.router)
 app.include_router(catalogo_routes.router)  # /restaurants, /restaurants/categories, /products
 app.include_router(company_routes.router)
 app.include_router(driver_routes.router)   # /drivers/*
+app.include_router(cliente_routes.router)  # /clientes/registo
 
 @app.on_event("startup")
 async def startup_event():

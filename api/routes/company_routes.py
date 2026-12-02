@@ -1,20 +1,20 @@
 # Arquivo: api/routes/company_routes.py
 
 import stripe
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, BackgroundTasks, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
-from typing import List
+from typing import List, Optional
 
 # Importações do seu projeto
+from core import acesso
 from core.cache_http import resposta_com_etag
 from core.database import get_db
 from core.config import settings
 from core.sql_models import RestaurantDB, RestaurantHourDB, DeliveryZoneDB
 from repositories.restaurant_repo import RestaurantRepository
-from schemas.company import CompanyResponse, CompanyCreateRequest, CompanyUpdateRequest, RestaurantHourRequest, RestaurantHourResponse, UsesPlatformCourierRequest, DeliveryZoneRequest, DeliveryZoneResponse
-from schemas.payment import PaymentIntentRequest
+from schemas.company import CompanyResponse, CompanyRegisterResponse, CompanyCreateRequest, CompanyUpdateRequest, RestaurantHourRequest, RestaurantHourResponse, UsesPlatformCourierRequest, DeliveryZoneRequest, DeliveryZoneResponse
 from services.ai_service import AIService
 from services.stripe_prefill import criar_conta_express, dados_restaurante
 
@@ -33,7 +33,7 @@ stripe.api_key = settings.STRIPE_API_KEY
 # A lista de restaurantes da app (GET /restaurants) está em api/routes/catalogo_routes.py, paginada.
 
 
-@router.post("/companies", response_model=CompanyResponse, status_code=201)
+@router.post("/companies", response_model=CompanyRegisterResponse, status_code=201)
 def register_company(company_data: CompanyCreateRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     """
     Cria uma nova empresa no banco de dados.
@@ -49,7 +49,10 @@ def register_company(company_data: CompanyCreateRequest, background_tasks: Backg
         background_tasks.add_task(AIService.reload_data, db)
         print(f"🔄 Recarga do cache do AIService agendada em background")
 
-        return new_company
+        resposta = CompanyRegisterResponse.model_validate(new_company, from_attributes=True)
+        resposta.token = acesso.emitir(acesso.RESTAURANTE, new_company.gid,
+                                       acesso.versao_da_senha(new_company.password))
+        return resposta
     except Exception as e:
         print(f"❌ Erro ao criar empresa: {e}")
         raise HTTPException(status_code=500, detail="Erro interno ao processar o pedido.")
@@ -65,10 +68,11 @@ def get_company(gid: str, request: Request, db: Session = Depends(get_db)):
 
 
 @router.put("/companies/{gid}", response_model=CompanyResponse)
-def update_company(gid: str, company_update: CompanyUpdateRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def update_company(gid: str, company_update: CompanyUpdateRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     db_company = RestaurantRepository.get_by_gid(db, gid)
     if not db_company:
         raise HTTPException(status_code=404, detail="Empresa não encontrada")
+    acesso.exigir_restaurante(db_company, authorization, "update_company")
 
     update_data = company_update.dict(exclude_unset=True)
     for key, value in update_data.items():
@@ -90,7 +94,7 @@ def update_company(gid: str, company_update: CompanyUpdateRequest, background_ta
 # ==========================================
 
 @router.post("/connect/onboarding/{gid}")
-def create_stripe_onboarding(gid: str, db: Session = Depends(get_db)):
+def create_stripe_onboarding(gid: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     # 1. Busca o restaurante no banco (Tenta GID primeiro, depois ID para compatibilidade)
     restaurant = RestaurantRepository.get_by_gid(db, gid)
     
@@ -100,6 +104,7 @@ def create_stripe_onboarding(gid: str, db: Session = Depends(get_db)):
 
     if not restaurant:
         raise HTTPException(status_code=404, detail="Restaurante não encontrado. Verifique se o ID ou GID está correto.")
+    acesso.exigir_restaurante(restaurant, authorization, "create_stripe_onboarding")
 
     try:
         # 2. Se ele ainda não tem conta Stripe, cria uma
@@ -549,13 +554,14 @@ def onboarding_refresh():
 
 
 @router.get("/connect/status/{gid}")
-def connect_status(gid: str, db: Session = Depends(get_db)):
+def connect_status(gid: str, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """Estado do cadastro Stripe do restaurante, lido da base de dados (sem chamar a Stripe): o
     Financeiro e o aviso do painel usam-no para decidir entre "Ativar pagamentos" e o painel
     Stripe. Para confirmar com a Stripe agora, usar POST /connect/check-status/{gid}."""
     restaurant = RestaurantRepository.get_by_gid(db, gid)
     if not restaurant:
         raise HTTPException(status_code=404, detail="Restaurante não encontrado")
+    acesso.exigir_restaurante(restaurant, authorization, "connect_status")
     return {
         "gid": gid,
         "status": restaurant.status,
@@ -566,7 +572,7 @@ def connect_status(gid: str, db: Session = Depends(get_db)):
 
 
 @router.post("/connect/check-status/{gid}")
-def check_stripe_status(gid: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def check_stripe_status(gid: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     Verifica manualmente o status do onboarding Stripe e atualiza o banco.
     Útil quando o webhook não dispara ou demora muito.
@@ -574,6 +580,7 @@ def check_stripe_status(gid: str, background_tasks: BackgroundTasks, db: Session
     restaurant = RestaurantRepository.get_by_gid(db, gid)
     if not restaurant:
         raise HTTPException(status_code=404, detail="Restaurante não encontrado")
+    acesso.exigir_restaurante(restaurant, authorization, "check_stripe_status")
 
     if not restaurant.stripe_account_id:
         raise HTTPException(status_code=400, detail="Restaurante não tem conta Stripe")
@@ -632,7 +639,7 @@ def check_stripe_status(gid: str, background_tasks: BackgroundTasks, db: Session
 
 
 @router.get("/connect/dashboard/{gid}")
-def get_stripe_dashboard_url(gid: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+def get_stripe_dashboard_url(gid: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db), authorization: Optional[str] = Header(None)):
     """
     Gera um link de acesso ao dashboard financeiro da Stripe para o restaurante.
     Verifica o estado real do onboarding na API da Stripe e sincroniza o campo local.
@@ -640,6 +647,7 @@ def get_stripe_dashboard_url(gid: str, background_tasks: BackgroundTasks, db: Se
     restaurant = RestaurantRepository.get_by_gid(db, gid)
     if not restaurant:
         raise HTTPException(status_code=404, detail="Restaurante não encontrado")
+    acesso.exigir_restaurante(restaurant, authorization, "get_stripe_dashboard_url")
 
     if not restaurant.stripe_account_id:
         raise HTTPException(status_code=400, detail="Restaurante ainda não tem conta Stripe configurada.")
@@ -687,71 +695,15 @@ def get_stripe_dashboard_url(gid: str, background_tasks: BackgroundTasks, db: Se
         raise HTTPException(status_code=400, detail="Não foi possível concluir a operação com a Stripe.")
 
 
-@router.post("/checkout/create-session")
-def create_checkout_session(request: PaymentIntentRequest, db: Session = Depends(get_db)):
+# /checkout/create-session (Stripe Checkout com o valor enviado pela app) foi removido na revisão de
+# segurança de 02/12/2026: nenhuma app o usava e aceitava qualquer "amount_euros" do cliente.
 
-    restaurant = RestaurantRepository.get_by_gid(db, request.restaurant_gid)
-
-    if not restaurant or not restaurant.stripe_account_id:
-        raise HTTPException(status_code=400, detail="Restaurante não configurou pagamentos.")
-
-    amount_cents = int(request.amount_euros * 100)
-    # 15% fixo se o restaurante usa estafeta próprio, senão segue o plano
-    if restaurant.use_own_delivery:
-        commission_rate = 0.15
-    elif restaurant.plan and restaurant.plan.upper() == "SMART":
-        commission_rate = 0.21
-    else:
-        commission_rate = 0.18
-    platform_fee = int(amount_cents * commission_rate)
-
-    try:
-        checkout_session = stripe.checkout.Session.create(
-            line_items=[{
-                'price_data': {
-                    'currency': 'eur',
-                    'product_data': {
-                        'name': f'Pedido para {restaurant.name}',
-                    },
-                    'unit_amount': amount_cents,
-                },
-                'quantity': 1,
-            }],
-            mode='payment',
-            # URLs para as quais o WebView será redirecionado
-            success_url='http://localhost/success',
-            # Pode ser qualquer URL, o app só vai detectar a palavra "success"
-            cancel_url='http://localhost/cancel',
-            # Pode ser qualquer URL, o app só vai detectar a palavra "cancel"
-
-            # A mesma lógica de divisão do pagamento que você já tinha
-            payment_intent_data={
-                'application_fee_amount': platform_fee,
-                'transfer_data': {
-                    'destination': restaurant.stripe_account_id,
-                },
-            },
-        )
-
-        return {
-            "url": checkout_session.url,
-            "payment_intent_id": checkout_session.payment_intent
-        }
-
-    except Exception as e:
-        print(f"❌ Erro Stripe: {e}")
-        raise HTTPException(status_code=400, detail="Não foi possível concluir a operação com a Stripe.")
-
-
-# ==========================================
-# 🕐 ROTAS DE HORÁRIOS DE FUNCIONAMENTO
-# ==========================================
 
 @router.post("/restaurant/{gid}/hours", response_model=List[RestaurantHourResponse], status_code=201)
 def save_restaurant_hours(
     gid: str,
     hours: List[RestaurantHourRequest],
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db), authorization: Optional[str] = Header(None)
 ):
     """
     Recebe a lista completa de horários semanais do restaurante e
@@ -761,6 +713,7 @@ def save_restaurant_hours(
     restaurant = RestaurantRepository.get_by_gid(db, gid)
     if not restaurant:
         raise HTTPException(status_code=404, detail="Restaurante não encontrado")
+    acesso.exigir_restaurante(restaurant, authorization, "save_restaurant_hours")
 
     print(f"📥 Recebendo {len(hours)} horários para o restaurante {gid}")
 
@@ -813,7 +766,7 @@ def get_restaurant_hours(gid: str, db: Session = Depends(get_db)):
 @router.get("/restaurant/{gid}/courier-preference")
 def get_courier_preference(
     gid: str,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db), authorization: Optional[str] = Header(None),
 ):
     """
     Retorna se o restaurante utiliza estafeta próprio ou da plataforma.
@@ -821,6 +774,7 @@ def get_courier_preference(
     restaurant = RestaurantRepository.get_by_gid(db, gid)
     if not restaurant:
         raise HTTPException(status_code=404, detail="Restaurante não encontrado")
+    acesso.exigir_restaurante(restaurant, authorization, "get_courier_preference")
 
     return {
         "gid": gid,
@@ -832,7 +786,7 @@ def get_courier_preference(
 def update_courier_preference(
     gid: str,
     body: UsesPlatformCourierRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db), authorization: Optional[str] = Header(None),
 ):
     """
     Atualiza se o restaurante utiliza estafeta próprio (True)
@@ -841,6 +795,7 @@ def update_courier_preference(
     restaurant = RestaurantRepository.get_by_gid(db, gid)
     if not restaurant:
         raise HTTPException(status_code=404, detail="Restaurante não encontrado")
+    acesso.exigir_restaurante(restaurant, authorization, "update_courier_preference")
 
     restaurant.use_own_delivery = body.use_own_delivery
     db.commit()

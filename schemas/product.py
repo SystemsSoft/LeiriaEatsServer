@@ -1,11 +1,11 @@
 # Arquivo: schemas/product.py
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional
 
 class ProductCreateRequest(BaseModel):
     name: str
     description: str
-    price: float
+    price: float = Field(ge=0)  # preço negativo baixava o total cobrado (revisão de 02/12/2026)
     image_url: Optional[str] = None
     restaurant_gid: Optional[str] = None
     restaurant_id: Optional[str] = None # Fallback para apps antigos que enviam restaurant_id com GID

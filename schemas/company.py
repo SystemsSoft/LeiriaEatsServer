@@ -128,3 +128,9 @@ class CompanyResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class CompanyRegisterResponse(CompanyResponse):
+    """Resposta do cadastro (POST /companies): a empresa e o token de acesso, para a gestão seguir
+    logo para o onboarding da Stripe sem passar pelo login (core/acesso.py)."""
+    token: Optional[str] = None
