@@ -1,5 +1,5 @@
 import os
-from urllib.parse import quote_plus
+from urllib.parse import quote
 
 from sqlalchemy import create_engine
 from sqlalchemy.ext.declarative import declarative_base
@@ -23,7 +23,7 @@ if not DB_PASS:
 
 # String de Conexão no formato Python (SQLAlchemy)
 # Sintaxe: mysql+pymysql://usuario:senha@host:porta/nome_banco
-SQLALCHEMY_DATABASE_URL = f"mysql+pymysql://{DB_USER}:{quote_plus(DB_PASS)}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+SQLALCHEMY_DATABASE_URL = f"mysql+pymysql://{DB_USER}:{quote(DB_PASS, safe="")}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
 
 # --- CRIAÇÃO DA ENGINE ---
 # pool_recycle é importante para conexões AWS que caem por inatividade
