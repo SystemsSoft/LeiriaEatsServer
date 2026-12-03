@@ -1,0 +1,428 @@
+/* Paleta Koma — mesmos valores do app do estafeta (KomaPartner/shared/.../theme/Color.kt). */
+:root {
+  --koma-bg: #e5ece5;
+  --koma-card: #ffffff;
+  --koma-gold: #d7a408;
+  --koma-gold-on-dark: #5c3d00;
+  --koma-green: #1a7a5e;
+  --koma-mint: #e8f5f0;
+  --koma-topbar-start: #0f3d2e;
+  --koma-topbar-end: #207659;
+  --koma-text: #111827;
+  --koma-text-sec: #6b7280;
+  --koma-text-hint: #d1d5db;
+  --koma-divider: #e5e7eb;
+  --koma-error: #dc2626;
+  --koma-white: #ffffff;
+  --koma-entrega: #22c55e;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--koma-bg);
+  color: var(--koma-text);
+  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#app {
+  min-height: 100vh;
+}
+
+.muted {
+  color: var(--koma-text-sec);
+}
+.muted.small {
+  font-size: 13px;
+}
+.hint {
+  color: var(--koma-text-sec);
+  font-size: 13px;
+  margin: 8px 0 0;
+}
+.hint.success {
+  color: var(--koma-green);
+}
+
+/* ── Login / registo ─────────────────────────────────────────────────────────────────── */
+.auth-screen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+}
+.auth-card {
+  width: 100%;
+  max-width: 360px;
+  background: var(--koma-card);
+  border-radius: 20px;
+  padding: 32px 24px;
+  box-shadow: 0 10px 30px rgba(15, 61, 46, 0.12);
+}
+.logo {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 800;
+  color: var(--koma-topbar-start);
+  text-align: center;
+}
+.logo span {
+  color: var(--koma-gold);
+}
+.subtitle {
+  text-align: center;
+  color: var(--koma-text-sec);
+  margin: 4px 0 24px;
+  font-size: 14px;
+}
+.auth-card form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.auth-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--koma-text-sec);
+}
+.auth-card input,
+.auth-card select {
+  border: 1px solid var(--koma-divider);
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-size: 16px;
+  color: var(--koma-text);
+  background: var(--koma-card);
+}
+.auth-card input:focus,
+.auth-card select:focus {
+  outline: 2px solid var(--koma-green);
+}
+.error-banner {
+  background: #fdecec;
+  color: var(--koma-error);
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 13px;
+  margin-bottom: 16px;
+}
+
+/* ── Botões ───────────────────────────────────────────────────────────────────────────── */
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+.btn-primary,
+.btn-secondary {
+  border: none;
+  border-radius: 12px;
+  padding: 12px 18px;
+  font-size: 15px;
+  font-weight: 700;
+}
+.btn-primary {
+  background: var(--koma-gold);
+  color: var(--koma-gold-on-dark);
+}
+.btn-primary.alt {
+  background: #60a5fa;
+  color: var(--koma-white);
+}
+.btn-secondary {
+  background: transparent;
+  color: var(--koma-text);
+  border: 1px solid var(--koma-divider);
+}
+.btn-secondary.danger {
+  color: var(--koma-error);
+  border-color: var(--koma-error);
+}
+.btn-primary:disabled,
+.btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.btn-primary.full,
+.btn-secondary.full {
+  width: 100%;
+}
+.btn-link {
+  background: none;
+  border: none;
+  color: var(--koma-green);
+  font-weight: 700;
+  font-size: 14px;
+  padding: 8px;
+  width: 100%;
+  margin-top: 12px;
+}
+.btn-link.light {
+  color: rgba(255, 255, 255, 0.92);
+}
+
+/* ── Topo / layout do app ─────────────────────────────────────────────────────────────── */
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+.topbar {
+  background: linear-gradient(135deg, var(--koma-topbar-start), var(--koma-topbar-end));
+  color: var(--koma-white);
+  padding: 20px 20px calc(16px + env(safe-area-inset-top, 0px));
+  padding-top: calc(20px + env(safe-area-inset-top, 0px));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.topbar-name {
+  font-weight: 800;
+  font-size: 18px;
+}
+.topbar-status {
+  font-size: 13px;
+  opacity: 0.85;
+}
+.content {
+  flex: 1;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 560px;
+  width: 100%;
+  margin: 0 auto;
+}
+.section-title {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--koma-text-sec);
+  margin: 10px 0 -4px;
+}
+
+/* ── Cartões ──────────────────────────────────────────────────────────────────────────── */
+.card {
+  background: var(--koma-card);
+  border-radius: 16px;
+  padding: 18px;
+  box-shadow: 0 4px 16px rgba(17, 24, 39, 0.06);
+}
+.card.highlight-gold {
+  border: 2px solid var(--koma-gold);
+}
+.card.highlight-green {
+  border: 2px solid var(--koma-green);
+}
+.card.empty {
+  text-align: center;
+}
+.card-title {
+  font-weight: 800;
+  font-size: 17px;
+  margin-bottom: 2px;
+}
+.amount {
+  font-size: 26px;
+  font-weight: 800;
+  color: var(--koma-text);
+}
+.amount.small {
+  font-size: 18px;
+  margin: 6px 0 10px;
+}
+.row-buttons {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+}
+.row-buttons > button {
+  flex: 1;
+}
+
+/* ── Disponibilidade ──────────────────────────────────────────────────────────────────── */
+.online-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--koma-text-hint);
+  flex-shrink: 0;
+}
+.dot.on {
+  background: var(--koma-entrega);
+}
+.online-text {
+  flex: 1;
+}
+.online-title {
+  font-weight: 800;
+  font-size: 17px;
+}
+.switch {
+  position: relative;
+  width: 48px;
+  height: 28px;
+  flex-shrink: 0;
+}
+.switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.slider {
+  position: absolute;
+  inset: 0;
+  background: var(--koma-text-hint);
+  border-radius: 999px;
+  transition: background 0.15s;
+}
+.slider::before {
+  content: "";
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  left: 3px;
+  top: 3px;
+  background: var(--koma-white);
+  border-radius: 50%;
+  transition: transform 0.15s;
+}
+.switch input:checked + .slider {
+  background: var(--koma-green);
+}
+.switch input:checked + .slider::before {
+  transform: translateX(20px);
+}
+
+/* ── Rota / paragens ──────────────────────────────────────────────────────────────────── */
+.stop-card {
+  display: flex;
+  flex-direction: column;
+}
+.stop-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.stop-badge {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--koma-gold);
+  color: var(--koma-gold-on-dark);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.stop-badge.done {
+  background: var(--koma-green);
+  color: var(--koma-white);
+}
+.stop-name {
+  font-weight: 800;
+  font-size: 16px;
+  flex: 1;
+}
+
+/* ── Modal (código de entrega) ────────────────────────────────────────────────────────── */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(17, 24, 39, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 10;
+}
+.modal {
+  background: var(--koma-card);
+  border-radius: 16px;
+  padding: 22px;
+  width: 100%;
+  max-width: 340px;
+}
+.modal h3 {
+  margin: 0 0 4px;
+  color: var(--koma-text);
+}
+.modal input {
+  width: 100%;
+  margin-top: 14px;
+  border: 2px solid var(--koma-green);
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 3px;
+  text-align: center;
+}
+
+/* ── Toast ────────────────────────────────────────────────────────────────────────────── */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translate(-50%, 16px);
+  background: var(--koma-text);
+  color: var(--koma-white);
+  padding: 12px 18px;
+  border-radius: 12px;
+  font-size: 14px;
+  max-width: calc(100vw - 32px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s, transform 0.2s;
+  z-index: 20;
+}
+.toast.visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+@media (prefers-color-scheme: dark) {
+  body {
+    background: #0b1510;
+  }
+  .card,
+  .auth-card,
+  .modal {
+    background: #15241c;
+    color: #f3f4f6;
+  }
+  .card-title,
+  .amount,
+  .online-title,
+  .stop-name,
+  .logo {
+    color: #f3f4f6;
+  }
+  .auth-card input,
+  .auth-card select,
+  .modal input {
+    background: #0f1b14;
+    color: #f3f4f6;
+    border-color: #27392f;
+  }
+  .btn-secondary {
+    color: #f3f4f6;
+    border-color: #2e4238;
+  }
+}

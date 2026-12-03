@@ -156,6 +156,11 @@ async def _tarefas_de_fundo_num_so_worker():
     asyncio.create_task(payment_reconciliation_worker())
 
 app.mount("/assets", StaticFiles(directory="static/assets"), name="assets")
+# App web do estafeta (Koma_partner_web) — versão de navegador do KomaPartner (app KMP), para
+# quem ainda não tem a app instalada. Chama a mesma API (/drivers/...) por caminhos absolutos
+# e por isso cai na mesma origem, sem CORS. Tem de vir ANTES do mount de "/" abaixo: senão
+# esse mount, por ser um prefixo de tudo, "engolia" os pedidos a /komapartner primeiro.
+app.mount("/komapartner", StaticFiles(directory="static_komapartner", html=True), name="komapartner")
 app.mount("/", StaticFiles(directory="static", html=True), name="static")
 
 # 3. Rota de fallback para o Flutter (Deep Linking)
