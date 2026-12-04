@@ -1736,35 +1736,50 @@ def _recarregar_indice_da_ia():
         db.close()
 
 
-def _guardar_cartao_do_pagamento(pi: dict, db: Session) -> None:
+def _campo(obj, chave, padrao=None):
+    """Lê `chave` de um objeto da Stripe (StripeObject) ou de um dict. Nesta versão do
+    stripe-python o StripeObject não tem .get() nem to_dict_recursive(), mas o acesso por []
+    funciona nos dois. Devolve `padrao` se faltar ou for None."""
+    if obj is None:
+        return padrao
+    try:
+        valor = obj[chave]
+    except (KeyError, TypeError, AttributeError, IndexError):
+        return padrao
+    return padrao if valor is None else valor
+
+
+def _guardar_cartao_do_pagamento(pi, db: Session) -> None:
     """Grava o cartão usado como método guardado do cliente, quando o pedido pediu para guardar
-    (metadata save_payment_method=true). Chamado dos eventos de PaymentIntent, porque o app usa o
-    PaymentSheet (o checkout.session.completed só existe no Checkout alojado). Idempotente: o 1.º
-    cartão do cliente fica favorito."""
-    metadata = pi.get('metadata', {}) or {}
-    if str(metadata.get('save_payment_method', 'false')).lower() != 'true':
+    (metadata save_payment_method=true). Chamado dos eventos de PaymentIntent e do worker de
+    reconciliação, porque o app usa o PaymentSheet (o checkout.session.completed só existe no
+    Checkout alojado). Idempotente: o 1.º cartão do cliente fica favorito."""
+    metadata = _campo(pi, 'metadata', {})
+    if str(_campo(metadata, 'save_payment_method', 'false')).lower() != 'true':
         return
-    user_id = metadata.get('user_id')
-    pi_id = pi.get('id')
+    user_id = _campo(metadata, 'user_id')
+    pi_id = _campo(pi, 'id')
     if not user_id or not pi_id:
         return
     try:
         payment_intent = stripe.PaymentIntent.retrieve(pi_id, expand=['payment_method'])
-        payment_method = payment_intent.get('payment_method')
-        stripe_customer_id = pi.get('customer') or payment_intent.get('customer')
-        if not (payment_method and payment_method.get('type') == 'card' and stripe_customer_id):
+        payment_method = _campo(payment_intent, 'payment_method')
+        if isinstance(payment_method, str):  # não veio expandido
+            payment_method = stripe.PaymentMethod.retrieve(payment_method)
+        stripe_customer_id = _campo(pi, 'customer') or _campo(payment_intent, 'customer')
+        if _campo(payment_method, 'type') != 'card' or not stripe_customer_id:
             return
-        card_data = payment_method.get('card', {}) or {}
-        payment_method_id = payment_method.get('id')
+        card_data = _campo(payment_method, 'card', {})
+        payment_method_id = _campo(payment_method, 'id')
         existing = db.query(SavedPaymentMethodDB).filter(
             SavedPaymentMethodDB.stripe_payment_method_id == payment_method_id).first()
         if existing:
             existing.user_id = user_id
             existing.stripe_customer_id = stripe_customer_id
-            existing.card_brand = card_data.get('brand')
-            existing.card_last4 = card_data.get('last4')
-            existing.card_exp_month = card_data.get('exp_month')
-            existing.card_exp_year = card_data.get('exp_year')
+            existing.card_brand = _campo(card_data, 'brand')
+            existing.card_last4 = _campo(card_data, 'last4')
+            existing.card_exp_month = _campo(card_data, 'exp_month')
+            existing.card_exp_year = _campo(card_data, 'exp_year')
         else:
             primeiro = db.query(SavedPaymentMethodDB).filter(
                 SavedPaymentMethodDB.user_id == user_id).count() == 0
@@ -1772,14 +1787,14 @@ def _guardar_cartao_do_pagamento(pi: dict, db: Session) -> None:
                 user_id=user_id,
                 stripe_customer_id=stripe_customer_id,
                 stripe_payment_method_id=payment_method_id,
-                card_brand=card_data.get('brand'),
-                card_last4=card_data.get('last4'),
-                card_exp_month=card_data.get('exp_month'),
-                card_exp_year=card_data.get('exp_year'),
+                card_brand=_campo(card_data, 'brand'),
+                card_last4=_campo(card_data, 'last4'),
+                card_exp_month=_campo(card_data, 'exp_month'),
+                card_exp_year=_campo(card_data, 'exp_year'),
                 is_favorite=primeiro,
             ))
         db.commit()
-        print(f"💾 Cartão guardado para {user_id}: {card_data.get('brand')} ****{card_data.get('last4')}")
+        print(f"💾 Cartão guardado para {user_id}: {_campo(card_data,'brand')} ****{_campo(card_data,'last4')}")
     except Exception as e:
         print(f"⚠️ Falha ao guardar cartão do pagamento {pi_id}: {str(e)}")
         db.rollback()
