@@ -227,6 +227,31 @@ def teste_cartoes_guardados_so_com_o_token():
     print("OK  - cartões guardados e cliente Stripe só com o token do próprio cliente")
 
 
+def teste_guardar_cartao_do_pagamento():
+    from api.routes.order_routes import _guardar_cartao_do_pagamento
+    orig = stripe.PaymentIntent.retrieve
+    stripe.PaymentIntent.retrieve = lambda pid, **kw: Obj(
+        id=pid, customer="cus_x",
+        payment_method=Obj(id="pm_novo", type="card",
+                           card=Obj(brand="visa", last4="4242", exp_month=12, exp_year=2030)))
+    try:
+        with Sessao() as db:
+            base = {"id": "pi_card", "customer": "cus_x"}
+            # sem opt-in → não grava
+            _guardar_cartao_do_pagamento({**base, "metadata": {"user_id": "U-CARD", "save_payment_method": "false"}}, db)
+            assert db.query(SavedPaymentMethodDB).filter_by(user_id="U-CARD").count() == 0
+            # com opt-in → grava e o 1.º fica favorito
+            _guardar_cartao_do_pagamento({**base, "metadata": {"user_id": "U-CARD", "save_payment_method": "true"}}, db)
+            m = db.query(SavedPaymentMethodDB).filter_by(user_id="U-CARD").all()
+            assert len(m) == 1 and m[0].card_last4 == "4242" and m[0].is_favorite is True, m
+            # idempotente
+            _guardar_cartao_do_pagamento({**base, "metadata": {"user_id": "U-CARD", "save_payment_method": "true"}}, db)
+            assert db.query(SavedPaymentMethodDB).filter_by(user_id="U-CARD").count() == 1
+    finally:
+        stripe.PaymentIntent.retrieve = orig
+    print("OK  - gravar cartão: só com opt-in, 1.º fica favorito, idempotente")
+
+
 def teste_cartao_favorito_paga_com_confirmacao_dos_4_digitos():
     token = c.post("/clientes/registo", json={"id_antigo": "U-66666"}).json()["token"]
     with Sessao() as db:
@@ -314,6 +339,7 @@ if __name__ == "__main__":
     teste_estafeta_so_com_o_seu_token()
     teste_registo_do_cliente_e_id_antigo()
     teste_cartoes_guardados_so_com_o_token()
+    teste_guardar_cartao_do_pagamento()
     teste_cartao_favorito_paga_com_confirmacao_dos_4_digitos()
     teste_pedidos_e_estado_do_cliente()
     teste_upload_so_de_imagens()

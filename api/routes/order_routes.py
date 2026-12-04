@@ -708,6 +708,9 @@ def initiate_order_and_create_checkout_session(order_data: OrderRequest, db: Ses
                 "user_id": order_data.user_id,
                 "is_multi_restaurant": str(is_multi_restaurant).lower(),
                 "payment_flow": "MANUAL_CAPTURE" if usar_captura_manual else "AUTO_CAPTURE",
+                # Para o webhook (payment_intent.*) saber se grava o cartão guardado — o app usa o
+                # PaymentSheet, que NÃO dispara checkout.session.completed (revisão de 04/12/2026).
+                "save_payment_method": str(order_data.save_payment_method).lower(),
             }
         }
 
@@ -1733,6 +1736,55 @@ def _recarregar_indice_da_ia():
         db.close()
 
 
+def _guardar_cartao_do_pagamento(pi: dict, db: Session) -> None:
+    """Grava o cartão usado como método guardado do cliente, quando o pedido pediu para guardar
+    (metadata save_payment_method=true). Chamado dos eventos de PaymentIntent, porque o app usa o
+    PaymentSheet (o checkout.session.completed só existe no Checkout alojado). Idempotente: o 1.º
+    cartão do cliente fica favorito."""
+    metadata = pi.get('metadata', {}) or {}
+    if str(metadata.get('save_payment_method', 'false')).lower() != 'true':
+        return
+    user_id = metadata.get('user_id')
+    pi_id = pi.get('id')
+    if not user_id or not pi_id:
+        return
+    try:
+        payment_intent = stripe.PaymentIntent.retrieve(pi_id, expand=['payment_method'])
+        payment_method = payment_intent.get('payment_method')
+        stripe_customer_id = pi.get('customer') or payment_intent.get('customer')
+        if not (payment_method and payment_method.get('type') == 'card' and stripe_customer_id):
+            return
+        card_data = payment_method.get('card', {}) or {}
+        payment_method_id = payment_method.get('id')
+        existing = db.query(SavedPaymentMethodDB).filter(
+            SavedPaymentMethodDB.stripe_payment_method_id == payment_method_id).first()
+        if existing:
+            existing.user_id = user_id
+            existing.stripe_customer_id = stripe_customer_id
+            existing.card_brand = card_data.get('brand')
+            existing.card_last4 = card_data.get('last4')
+            existing.card_exp_month = card_data.get('exp_month')
+            existing.card_exp_year = card_data.get('exp_year')
+        else:
+            primeiro = db.query(SavedPaymentMethodDB).filter(
+                SavedPaymentMethodDB.user_id == user_id).count() == 0
+            db.add(SavedPaymentMethodDB(
+                user_id=user_id,
+                stripe_customer_id=stripe_customer_id,
+                stripe_payment_method_id=payment_method_id,
+                card_brand=card_data.get('brand'),
+                card_last4=card_data.get('last4'),
+                card_exp_month=card_data.get('exp_month'),
+                card_exp_year=card_data.get('exp_year'),
+                is_favorite=primeiro,
+            ))
+        db.commit()
+        print(f"💾 Cartão guardado para {user_id}: {card_data.get('brand')} ****{card_data.get('last4')}")
+    except Exception as e:
+        print(f"⚠️ Falha ao guardar cartão do pagamento {pi_id}: {str(e)}")
+        db.rollback()
+
+
 @router.post("/stripe-webhook")
 async def stripe_webhook(request: Request, background_tasks: BackgroundTasks, stripe_signature: str = Header(None)):
     payload = await request.body()
@@ -1888,6 +1940,8 @@ async def stripe_webhook(request: Request, background_tasks: BackgroundTasks, st
                     db.commit()
                     print(f"✅ Pedido #{db_order.id} autorizado — aguardando aceite dos restaurantes "
                           f"({len(db_order.sub_orders)} sub-pedido(s))")
+            # Guarda o cartão (se o cliente escolheu) — o PaymentSheet não dispara checkout.session.
+            _guardar_cartao_do_pagamento(pi, db)
         except Exception as e:
             print(f"❌ Erro ao processar amount_capturable_updated: {str(e)}")
             db.rollback()
@@ -1980,6 +2034,10 @@ async def stripe_webhook(request: Request, background_tasks: BackgroundTasks, st
                     for sub in db_order.sub_orders:
                         sub.status = "Pendente"
                     db.commit()
+
+            # Guarda o cartão (se o cliente escolheu). Reforço do amount_capturable_updated e via
+            # principal no caminho AUTO_CAPTURE. Idempotente.
+            _guardar_cartao_do_pagamento(pi, db)
 
             # Verifica se o pedido associado foi cancelado enquanto o pagamento estava em "processing" (estorno tardio)
             order = db.query(OrderDB).filter(
