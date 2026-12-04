@@ -128,6 +128,14 @@ async def _reconcile_pending_payments():
                         db.commit()
                         print(f"💰 [RECONCILIATION] Pedido #{order.id} autorizado (webhook perdido, "
                               f"corrigido pelo worker) — aguardando aceite dos restaurantes")
+                        # O webhook payment_intent.* está a falhar em produção (revisão de
+                        # 04/12/2026), por isso é aqui que o cartão guardado é gravado — mesma
+                        # lógica/idempotência do handler do webhook. Import tardio: evita ciclo.
+                        try:
+                            from api.routes.order_routes import _guardar_cartao_do_pagamento
+                            _guardar_cartao_do_pagamento(pi, db)
+                        except Exception as e_card:
+                            print(f"⚠️ [RECONCILIATION] Falha ao guardar cartão do pedido #{order.id}: {str(e_card)}")
                     elif pi.status == "canceled":
                         order.payment_status = "CANCELED"
                         order.status = "Cancelado"
