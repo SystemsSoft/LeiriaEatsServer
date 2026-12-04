@@ -97,6 +97,11 @@ class OrderRequest(BaseModel):
     total_delivery_fee: float = 0.0
     total_service_fee: float = 0.0
     sub_orders: List[SubOrderRequest] = []
+    # Pagamento com cartão guardado (favorito), sem PaymentSheet: a app manda o id do método
+    # Stripe e os últimos 4 dígitos que o cliente confirmou. O servidor só cobra se os 4
+    # conferirem e o token for do próprio cliente (revisão de 04/12/2026).
+    payment_method_id: Optional[str] = None
+    card_last4_confirm: Optional[str] = None
 
 
 class OrderItemResponse(BaseModel):

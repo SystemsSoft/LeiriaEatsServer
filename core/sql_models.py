@@ -309,6 +309,9 @@ class SavedPaymentMethodDB(Base):
     card_last4 = Column(String(4), nullable=True)
     card_exp_month = Column(Integer, nullable=True)
     card_exp_year = Column(Integer, nullable=True)
+    # Cartão favorito do cliente: a app paga com ele por confirmação dos últimos 4 dígitos,
+    # sem abrir o PaymentSheet (revisão de 04/12/2026). Só um por cliente.
+    is_favorite = Column(Boolean, nullable=False, default=False)
 
 
 class ProductRatingDB(Base):

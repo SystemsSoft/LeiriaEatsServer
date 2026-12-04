@@ -663,6 +663,32 @@ def initiate_order_and_create_checkout_session(order_data: OrderRequest, db: Ses
             "transfer_data": {"destination": first_restaurant.stripe_account_id},
         }
 
+    # ── 4.0 Cartão favorito: cobrança off-session, sem abrir o PaymentSheet ───────────
+    # A app manda o cartão guardado (payment_method_id) e os últimos 4 dígitos que o cliente
+    # confirmou. Cobramos off-session, retido para captura em 2 etapas como qualquer pedido.
+    # Exige o token do cliente (o user_id sozinho não chega) e que os 4 dígitos confiram. Se a
+    # Stripe pedir autenticação (3DS) ou recusar, caímos no PaymentSheet normal mais abaixo.
+    if order_data.payment_method_id:
+        if not acesso.cliente_autenticado(order_data.user_id, authorization):
+            raise HTTPException(status_code=401, detail="Sessão em falta para usar o cartão guardado. Entre de novo na app.")
+        favorito = db.query(SavedPaymentMethodDB).filter(
+            SavedPaymentMethodDB.stripe_payment_method_id == order_data.payment_method_id,
+            SavedPaymentMethodDB.user_id == order_data.user_id,
+        ).first()
+        if not favorito:
+            raise HTTPException(status_code=400, detail="Cartão guardado não encontrado. Escolha outra forma de pagamento.")
+        confirmados = "".join(ch for ch in (order_data.card_last4_confirm or "") if ch.isdigit())
+        if not favorito.card_last4 or confirmados != favorito.card_last4:
+            raise HTTPException(status_code=400, detail="Os últimos 4 dígitos não conferem. Confirme o cartão.")
+        resultado = _try_automatic_payment_with_saved_card(
+            db=db, new_order=new_master_order, saved_method=favorito,
+            restaurant=first_restaurant, amount_cents=amount_cents, platform_fee=0,
+        )
+        if resultado:
+            print(f"✅ [Checkout] Pedido {new_master_order.id} pago off-session no cartão terminado em {favorito.card_last4}")
+            return {"order_id": new_master_order.id, "gid": master_order_gid, "auto_paid": True}
+        print(f"ℹ️ [Checkout] Off-session do cartão {favorito.card_last4} não passou; a cair no PaymentSheet")
+
     try:
         # 4.1 Ephemeral Key (Para exibir cartões salvos no SDK)
         ephemeral_key = stripe.EphemeralKey.create(
@@ -1800,6 +1826,9 @@ async def stripe_webhook(request: Request, background_tasks: BackgroundTasks, st
                             existing_method.card_exp_year = card_data.get('exp_year')
                         else:
                             print(f"➕ Criando novo método salvo: {payment_method_id}")
+                            # O primeiro cartão guardado do cliente fica favorito automaticamente.
+                            primeiro = db.query(SavedPaymentMethodDB).filter(
+                                SavedPaymentMethodDB.user_id == user_id).count() == 0
                             db.add(SavedPaymentMethodDB(
                                 user_id=user_id,
                                 stripe_customer_id=stripe_customer_id,
@@ -1807,7 +1836,8 @@ async def stripe_webhook(request: Request, background_tasks: BackgroundTasks, st
                                 card_brand=card_data.get('brand'),
                                 card_last4=card_data.get('last4'),
                                 card_exp_month=card_data.get('exp_month'),
-                                card_exp_year=card_data.get('exp_year')
+                                card_exp_year=card_data.get('exp_year'),
+                                is_favorite=primeiro,
                             ))
 
             db.commit()
@@ -2076,6 +2106,7 @@ def get_user_saved_payment_methods(user_id: str, db: Session = Depends(get_db),
             "exp_month": method.card_exp_month,
             "exp_year": method.card_exp_year,
             "stripe_payment_method_id": method.stripe_payment_method_id,
+            "is_favorite": bool(method.is_favorite),
         }
         for method in saved_methods
     ]
@@ -2116,6 +2147,27 @@ def delete_saved_payment_method(user_id: str, method_id: int, db: Session = Depe
     db.commit()
 
     return {"message": "Método de pagamento deletado com sucesso"}
+
+
+@router.put("/users/{user_id}/saved-payment-methods/{method_id}/favorite")
+def set_favorite_payment_method(user_id: str, method_id: int, db: Session = Depends(get_db),
+                                authorization: Optional[str] = Header(None)):
+    """Marca um cartão guardado como favorito (só um por cliente). Exige o token do cliente."""
+    if not acesso.cliente_autenticado(user_id, authorization):
+        raise HTTPException(status_code=401, detail="Sessão em falta. Atualize a app.")
+    metodo = db.query(SavedPaymentMethodDB).filter(
+        SavedPaymentMethodDB.id == method_id,
+        SavedPaymentMethodDB.user_id == user_id,
+    ).first()
+    if not metodo:
+        raise HTTPException(status_code=404, detail="Cartão guardado não encontrado")
+    db.query(SavedPaymentMethodDB).filter(
+        SavedPaymentMethodDB.user_id == user_id,
+        SavedPaymentMethodDB.id != method_id,
+    ).update({"is_favorite": False})
+    metodo.is_favorite = True
+    db.commit()
+    return {"message": "Cartão favorito atualizado", "favorite_id": method_id}
 
 
 @router.get("/restaurant/{gid}/finance-summary")

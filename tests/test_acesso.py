@@ -227,6 +227,42 @@ def teste_cartoes_guardados_so_com_o_token():
     print("OK  - cartões guardados e cliente Stripe só com o token do próprio cliente")
 
 
+def teste_cartao_favorito_paga_com_confirmacao_dos_4_digitos():
+    token = c.post("/clientes/registo", json={"id_antigo": "U-66666"}).json()["token"]
+    with Sessao() as db:
+        db.add(SavedPaymentMethodDB(user_id="U-66666", stripe_customer_id="cus_fav",
+                                    stripe_payment_method_id="pm_fav", card_brand="visa", card_last4="4242"))
+        db.commit()
+        mid = db.query(SavedPaymentMethodDB).filter_by(stripe_payment_method_id="pm_fav").one().id
+
+    assert c.put(f"/users/U-66666/saved-payment-methods/{mid}/favorite").status_code == 401
+    assert c.put(f"/users/U-66666/saved-payment-methods/{mid}/favorite", headers=_bearer(token)).status_code == 200
+    metodos = c.get("/users/U-66666/saved-payment-methods", headers=_bearer(token)).json()["methods"]
+    assert metodos[0]["is_favorite"] is True, metodos
+
+    chamadas = []
+    orig = (stripe.PaymentMethod.attach, stripe.PaymentIntent.create)
+    stripe.PaymentMethod.attach = lambda pm, **kw: chamadas.append(("attach", pm))
+    stripe.PaymentIntent.create = lambda **kw: (chamadas.append(("PI", kw)), Obj(id="pi_fav", client_secret="cs"))[1]
+    corpo = {"user_id": "U-66666", "user_name": "Dona", "user_address": "Rua Y", "user_phone": "9",
+             "delivery_type": "pickup", "total_delivery_fee": 0, "total_service_fee": 0.6,
+             "payment_method_id": "pm_fav", "card_last4_confirm": "4242",
+             "sub_orders": [{"restaurant_gid": "R-A", "restaurant_name": "Pizzaria A", "restaurant_category": "Pizzaria",
+                             "items": [{"product_gid": "P-A", "quantity": 1}], "delivery_fee": 0, "base_time": 15}]}
+    try:
+        r = c.post("/orders/initiate-checkout", json=corpo, headers=_bearer(token))
+        assert r.status_code == 200 and r.json().get("auto_paid") is True, r.text
+        pi = [kw for n, kw in chamadas if n == "PI"][-1]
+        assert pi["off_session"] is True and pi["payment_method"] == "pm_fav", pi
+        r = c.post("/orders/initiate-checkout", json={**corpo, "card_last4_confirm": "0000"}, headers=_bearer(token))
+        assert r.status_code == 400, r.status_code
+        r = c.post("/orders/initiate-checkout", json=corpo)
+        assert r.status_code == 401, r.status_code
+    finally:
+        stripe.PaymentMethod.attach, stripe.PaymentIntent.create = orig
+    print("OK  - cartão favorito: paga off-session com os 4 dígitos certos; 400 se errados; 401 sem token")
+
+
 def teste_pedidos_e_estado_do_cliente():
     token = c.post("/clientes/registo", json={"id_antigo": "U-77777"}).json()["token"]
     with Sessao() as db:
@@ -278,6 +314,7 @@ if __name__ == "__main__":
     teste_estafeta_so_com_o_seu_token()
     teste_registo_do_cliente_e_id_antigo()
     teste_cartoes_guardados_so_com_o_token()
+    teste_cartao_favorito_paga_com_confirmacao_dos_4_digitos()
     teste_pedidos_e_estado_do_cliente()
     teste_upload_so_de_imagens()
     print("\nTodos os testes de acesso passaram.")

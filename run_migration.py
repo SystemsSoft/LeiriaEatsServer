@@ -28,6 +28,8 @@ cmds = [
     "ALTER TABLE restaurants ADD COLUMN status VARCHAR(50) NOT NULL DEFAULT 'PENDING'",
     # 2026-08-04: permite NULL na coluna stripe_account_id (é criado após o cadastro inicial)
     "ALTER TABLE restaurants MODIFY COLUMN stripe_account_id VARCHAR(255) NULL",
+    # 2026-12-04: cartão favorito (pagamento por confirmação dos últimos 4 dígitos)
+    "ALTER TABLE saved_payment_methods ADD COLUMN is_favorite BOOLEAN NOT NULL DEFAULT FALSE",
 ]
 
 with engine.connect() as conn:
