@@ -120,7 +120,7 @@ class GeminiLiveBridge:
     """
 
     def __init__(self, session_id: str, db: Session, nome_usuario: Optional[str] = None,
-                 idioma: Optional[str] = None):
+                 idioma: Optional[str] = None, saudacao_app: Optional[str] = None):
         self.session_id = session_id
         self.db = db
         # Idioma do telemóvel (query param ?idioma=, ex.: "en-US"): define a língua da voz e da
@@ -134,6 +134,10 @@ class GeminiLiveBridge:
         # cliente pelo nome em vez de um "Olá!" genérico. Ausente/vazio = sem nome
         # cadastrado ainda (ex.: onboarding), cai no genérico.
         self.nome_usuario = (nome_usuario or "").strip()
+        # Assistente "Olá Koma" do app (Android): o próprio app já cumprimentou o cliente com uma
+        # frase pré-gravada (?saudacao_app=) — a IA não cumprimenta de novo (poupa tokens) e fica
+        # à espera do pedido. Ausente = a IA cumprimenta, como antes.
+        self.saudacao_app = " ".join((saudacao_app or "").replace('"', "").split())[:200]
         # Fala em andamento de cada lado, ainda não gravada no histórico — ver _acumular_fala.
         self._fala_em_curso: Dict[str, str] = {"user": "", "assistant": ""}
         # A IA já falou nesta ligação? Distingue INÍCIO de chamada (cumprimenta) de
@@ -379,6 +383,16 @@ class GeminiLiveBridge:
                         "em silêncio e aguarde o cliente falar; quando ele falar, continue a partir "
                         f"daqui sem repetir perguntas que você já fez. Conversa até agora:\n{historico}]"
                     )
+            elif self.saudacao_app:
+                fala_agora = False
+                abertura = (
+                    "[CONTEXTO — início de uma chamada aberta pelo assistente de voz do telemóvel. "
+                    f"O app JÁ cumprimentou o cliente dizendo: \"{self.saudacao_app}\". NÃO responda "
+                    "a esta nota, NÃO cumprimente nem se apresente: fique em silêncio e aguarde o "
+                    "cliente dizer o que quer; depois atenda o pedido normalmente."
+                    + (f" Conversa anterior (não repita perguntas já respondidas):\n{historico}" if historico else "")
+                    + "]"
+                )
             elif historico:
                 abertura = (
                     "IMPORTANTE — isto é o início de uma NOVA chamada de voz, mas este cliente já "

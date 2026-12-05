@@ -366,6 +366,27 @@ async def teste_abertura_sem_historico_cumprimenta_pelo_nome():
     print("OK  - abertura sem histórico cumprimenta pelo nome e manda aguardar")
 
 
+async def teste_saudacao_do_app_faz_a_ia_esperar_sem_cumprimentar():
+    """Assistente "Olá Koma": o app já tocou a saudação gravada; a IA recebe só o contexto
+    (turn_complete=False) e não fala até o cliente pedir algo."""
+    bridge = ponte.GeminiLiveBridge(session_id=f"teste-{uuid.uuid4().hex[:8]}", db=None, nome_usuario="Bruno",
+                                    saudacao_app='Olá, "Bruno"! O que vamos pedir hoje?')
+    s1 = _SessaoLiveFake(_fala_ia("NÃO deveria cumprimentar"))
+    ws = _WSFake()
+    with _ponte_com([s1]):
+        tarefa = await _iniciar(bridge, ws)
+        await _esperar(lambda: len(s1.client_contents) == 1, msg="a abertura não foi enviada")
+        texto, turn_complete = s1.client_contents[0]
+        assert turn_complete is False, "com saudacao_app a IA não deve falar logo"
+        assert "JÁ cumprimentou" in texto and "Olá, Bruno! O que vamos pedir hoje?" in texto, texto
+        await asyncio.sleep(0.3)
+        assert ws.tipos().count("turn_complete") == 0, "a IA falou sem o cliente ter dito nada"
+        s1.injetar(_fala_usuario("Queria uma pizza") + _fala_ia("Para quantas pessoas?"))
+        await _esperar(lambda: ws.tipos().count("turn_complete") == 1, msg="a resposta ao pedido não chegou")
+        await _encerrar(ws, tarefa)
+    print("OK  - saudação do app (Olá Koma): a IA não cumprimenta e espera o pedido")
+
+
 async def teste_prompt_de_voz_manda_uma_pergunta_por_vez():
     """As regras de turno de chamada de voz vão no system_instruction da sessão."""
     capturado = {}
@@ -654,6 +675,7 @@ if __name__ == "__main__":
         await teste_reconexao_com_pedido_do_cliente_sem_resposta_responde()
         await teste_inicio_de_chamada_com_historico_previo_cumprimenta()
         await teste_abertura_sem_historico_cumprimenta_pelo_nome()
+        await teste_saudacao_do_app_faz_a_ia_esperar_sem_cumprimentar()
         await teste_prompt_de_voz_manda_uma_pergunta_por_vez()
         await teste_interrupcao_do_usuario_e_repassada_ao_app()
         await teste_watchdog_so_encerra_sem_nenhum_frame_do_app()
