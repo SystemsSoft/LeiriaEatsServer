@@ -394,6 +394,7 @@ async def teste_telemovel_bloqueado_fecha_pedido_com_ferramentas_do_app():
                                     saudacao_app="Olá, Bruno!", bloqueado=True)
     nomes = [d.name for t in bridge._ferramentas() for d in t.function_declarations]
     assert "resumo_do_pedido" in nomes and "pagar_com_cartao_guardado" in nomes and "adicionar_ao_carrinho" in nomes
+    assert "estado_do_pedido" in nomes and "estado_do_pedido" in ponte.FERRAMENTAS_DO_APP
     normal = _nova_ponte()
     assert "resumo_do_pedido" not in [d.name for t in normal._ferramentas() for d in t.function_declarations]
 

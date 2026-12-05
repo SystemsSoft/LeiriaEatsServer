@@ -114,7 +114,15 @@ FERRAMENTA_PAGAR_COM_CARTAO_GUARDADO = gtypes.FunctionDeclaration(
         "required": ["tipo_entrega", "ultimos_digitos"],
     },
 )
-FERRAMENTAS_DO_APP = {"resumo_do_pedido", "pagar_com_cartao_guardado"}
+FERRAMENTA_ESTADO_DO_PEDIDO = gtypes.FunctionDeclaration(
+    name="estado_do_pedido",
+    description=("Estado dos pedidos já feitos pelo cliente (em curso; se não houver, o último): "
+                 "estado, restaurante e itens de cada um. Use quando ele perguntar onde está o pedido "
+                 "ou como está."),
+    parameters_json_schema={"type": "object", "properties": {}},
+)
+
+FERRAMENTAS_DO_APP = {"resumo_do_pedido", "pagar_com_cartao_guardado", "estado_do_pedido"}
 
 # Fecha a ligação do assistente "Olá Koma": o app volta a escutar só a frase de ativação.
 FERRAMENTA_ENCERRAR_CONVERSA = gtypes.FunctionDeclaration(
@@ -149,6 +157,11 @@ por voz). Quando o cliente quiser finalizar/pagar o pedido:
    o telemóvel e abrir a app Leiria Eats para inserir o cartão — a sacola fica guardada lá.
 6. Com o pagamento aprovado, diga que o pedido foi feito, o número e o estado que vier no resultado.
 Nunca invente valores: use só os que vierem das ferramentas.
+
+ESTADO DO PEDIDO: se o cliente perguntar onde está o pedido, como está ou quanto falta, chame
+estado_do_pedido e diga, de forma natural e curta, o estado, o nome do restaurante e os itens de cada
+pedido que vier no resultado (e o estafeta, se vier). Se vierem vários, comece pelos que estão em curso.
+Não invente tempos de chegada nem estados que não venham no resultado.
 
 FIM DA CONVERSA: depois de confirmar o pedido feito, pergunte se o cliente deseja mais alguma coisa.
 Quando ele disser que não (ou se despedir, ou pedir para parar, em qualquer momento), despeça-se numa
@@ -423,7 +436,7 @@ class GeminiLiveBridge:
         declaracoes = [d for t in GeminiSalesAgent._TOOLS for d in (t.function_declarations or [])]
         return [gtypes.Tool(function_declarations=declaracoes + [
             FERRAMENTA_RESUMO_DO_PEDIDO, FERRAMENTA_PAGAR_COM_CARTAO_GUARDADO,
-            FERRAMENTA_ENCERRAR_CONVERSA])]
+            FERRAMENTA_ESTADO_DO_PEDIDO, FERRAMENTA_ENCERRAR_CONVERSA])]
 
     async def _attempt_session(self, client: genai.Client, key_label: str) -> str:
         """Abre UMA sessão Live com uma chave e faz o relay bidirecional até algo
