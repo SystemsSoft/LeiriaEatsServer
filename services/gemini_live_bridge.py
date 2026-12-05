@@ -120,8 +120,9 @@ TIMEOUT_FERRAMENTA_DO_APP = 45.0
 
 INSTRUCAO_TELEMOVEL_BLOQUEADO = """
 
-TELEMÓVEL BLOQUEADO (esta chamada foi aberta pelo assistente de voz com o ecrã bloqueado — o cliente
-NÃO vê o ecrã nem cartões; tudo é dito por voz). Quando o cliente quiser finalizar/pagar o pedido:
+SEM ACESSO AO ECRÃ (esta chamada foi aberta pelo assistente de voz "Olá Koma" — o cliente NÃO está a
+ver o ecrã da app nem cartões, esteja o telemóvel bloqueado ou só noutra app/ecrã inicial; tudo é dito
+por voz). Quando o cliente quiser finalizar/pagar o pedido:
 1. NÃO use mostrar_sacola. Se a sacola estiver vazia, diga-o.
 2. Pergunte se é para ENTREGA ou RECOLHA no restaurante (se a sacola tiver Caixa Surpresa, só há recolha).
 3. Chame resumo_do_pedido com o tipo escolhido e diga ao cliente, numa ou duas frases: o tipo de
