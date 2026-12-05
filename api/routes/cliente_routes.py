@@ -11,7 +11,7 @@ from ulid import ULID
 
 from core import acesso
 from core.database import get_db
-from core.sql_models import ClienteAppDB
+from core.sql_models import ClienteAppDB, SavedPaymentMethodDB
 
 router = APIRouter()
 
@@ -37,6 +37,8 @@ def registar_cliente(pedido: RegistoClienteRequest, db: Session = Depends(get_db
     if _ID_ANTIGO.match(antigo):
         try:
             db.add(ClienteAppDB(user_id=antigo, id_antigo_reclamado=True))
+            # Quem reclama não prova que é o dono do id: não pode herdar cartões guardados antes.
+            db.query(SavedPaymentMethodDB).filter(SavedPaymentMethodDB.user_id == antigo).delete()
             db.commit()
             print(f"👤 Cliente {antigo} reclamado por este aparelho")
             return RegistoClienteResponse(user_id=antigo, token=acesso.emitir(acesso.CLIENTE, antigo),

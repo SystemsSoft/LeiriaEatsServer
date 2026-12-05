@@ -696,6 +696,11 @@ def initiate_order_and_create_checkout_session(order_data: OrderRequest, db: Ses
             stripe_version='2022-11-15', # Versão recomendada para o SDK
         )
 
+        # Só se guarda cartão com o token do cliente: sem ele, qualquer pessoa (ou uma app antiga)
+        # gravava um cartão num id que outro aparelho já reclamou e passava a vê-lo e a usá-lo.
+        guardar_cartao = order_data.save_payment_method and acesso.cliente_autenticado(
+            order_data.user_id, authorization)
+
         # 4.2 Criar PaymentIntent centralizado
         payment_intent_params = {
             "amount": amount_cents,
@@ -710,7 +715,7 @@ def initiate_order_and_create_checkout_session(order_data: OrderRequest, db: Ses
                 "payment_flow": "MANUAL_CAPTURE" if usar_captura_manual else "AUTO_CAPTURE",
                 # Para o webhook (payment_intent.*) saber se grava o cartão guardado — o app usa o
                 # PaymentSheet, que NÃO dispara checkout.session.completed (revisão de 04/12/2026).
-                "save_payment_method": str(order_data.save_payment_method).lower(),
+                "save_payment_method": str(guardar_cartao).lower(),
             }
         }
 
@@ -730,7 +735,7 @@ def initiate_order_and_create_checkout_session(order_data: OrderRequest, db: Ses
             new_master_order.payment_flow = "AUTO_CAPTURE"
 
         # Se o usuário quer salvar o cartão, instruímos o Stripe
-        if order_data.save_payment_method:
+        if guardar_cartao:
             payment_intent_params["setup_future_usage"] = "off_session"
 
         payment_intent = stripe.PaymentIntent.create(**payment_intent_params)

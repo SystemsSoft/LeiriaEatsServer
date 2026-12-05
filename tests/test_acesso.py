@@ -227,6 +227,48 @@ def teste_cartoes_guardados_so_com_o_token():
     print("OK  - cartões guardados e cliente Stripe só com o token do próprio cliente")
 
 
+def teste_reclamar_id_antigo_nao_herda_cartoes():
+    def _cartoes():
+        with Sessao() as db:
+            return [m.stripe_payment_method_id for m in
+                    db.query(SavedPaymentMethodDB).filter_by(user_id="U-88888").all()]
+
+    def _gravar(pm):
+        with Sessao() as db:
+            db.add(SavedPaymentMethodDB(user_id="U-88888", stripe_customer_id="cus_antigo",
+                                        stripe_payment_method_id=pm, card_brand="visa", card_last4="4242"))
+            db.commit()
+
+    _gravar("pm_antes")
+    r = c.post("/clientes/registo", json={"id_antigo": "U-88888"}).json()
+    assert r["user_id"] == "U-88888" and _cartoes() == [], (r, _cartoes())
+    token = r["token"]
+    _gravar("pm_depois")
+    c.post("/clientes/registo", json={"id_antigo": "U-88888"})  # reclamação recusada não apaga nada
+    assert _cartoes() == ["pm_depois"], _cartoes()
+
+    intents = []
+    orig = (stripe.Customer.create, stripe.EphemeralKey.create, stripe.PaymentIntent.create)
+    stripe.Customer.create = lambda **kw: Obj(id="cus_novo")
+    stripe.EphemeralKey.create = lambda **kw: Obj(secret="ek")
+    stripe.PaymentIntent.create = lambda **kw: (intents.append(kw), Obj(id="pi_g", client_secret="cs"))[1]
+    corpo = {"user_id": "U-88888", "user_name": "C", "user_address": "Rua Z", "user_phone": "9",
+             "delivery_type": "pickup", "total_delivery_fee": 0, "total_service_fee": 0.6,
+             "save_payment_method": True,
+             "sub_orders": [{"restaurant_gid": "R-A", "restaurant_name": "Pizzaria A", "restaurant_category": "Pizzaria",
+                             "items": [{"product_gid": "P-A", "quantity": 1}], "delivery_fee": 0, "base_time": 15}]}
+    try:
+        assert c.post("/orders/initiate-checkout", json=corpo).status_code == 200
+        assert intents[-1]["metadata"]["save_payment_method"] == "false", intents[-1]
+        assert "setup_future_usage" not in intents[-1], intents[-1]
+        assert c.post("/orders/initiate-checkout", json=corpo, headers=_bearer(token)).status_code == 200
+        assert intents[-1]["metadata"]["save_payment_method"] == "true", intents[-1]
+        assert intents[-1]["setup_future_usage"] == "off_session", intents[-1]
+    finally:
+        stripe.Customer.create, stripe.EphemeralKey.create, stripe.PaymentIntent.create = orig
+    print("OK  - id antigo reclamado não herda cartões; só se guarda cartão com o token")
+
+
 def teste_guardar_cartao_do_pagamento():
     from api.routes.order_routes import _guardar_cartao_do_pagamento
     orig = stripe.PaymentIntent.retrieve
@@ -339,6 +381,7 @@ if __name__ == "__main__":
     teste_estafeta_so_com_o_seu_token()
     teste_registo_do_cliente_e_id_antigo()
     teste_cartoes_guardados_so_com_o_token()
+    teste_reclamar_id_antigo_nao_herda_cartoes()
     teste_guardar_cartao_do_pagamento()
     teste_cartao_favorito_paga_com_confirmacao_dos_4_digitos()
     teste_pedidos_e_estado_do_cliente()
