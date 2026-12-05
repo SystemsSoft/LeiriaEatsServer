@@ -82,7 +82,7 @@ class _SessaoLiveFake:
         self.frames_de_audio += 1
 
     async def send_tool_response(self, **kwargs):
-        pass
+        self.__dict__.setdefault("tool_responses", []).append(kwargs)
 
     async def receive(self):
         # ↓ ESTE é o comportamento do SDK que a ponte precisa respeitar ↓
@@ -387,6 +387,34 @@ async def teste_saudacao_do_app_faz_a_ia_esperar_sem_cumprimentar():
     print("OK  - saudação do app (Olá Koma): a IA não cumprimenta e espera o pedido")
 
 
+async def teste_telemovel_bloqueado_fecha_pedido_com_ferramentas_do_app():
+    """Telemóvel bloqueado (?bloqueado=1): resumo_do_pedido e pagar_com_cartao_guardado vão ao app
+    ("tool_app") e a resposta dele ("tool_result") volta à Gemini como resultado da ferramenta."""
+    bridge = ponte.GeminiLiveBridge(session_id=f"teste-{uuid.uuid4().hex[:8]}", db=None, nome_usuario="Bruno",
+                                    saudacao_app="Olá, Bruno!", bloqueado=True)
+    nomes = [d.name for t in bridge._ferramentas() for d in t.function_declarations]
+    assert "resumo_do_pedido" in nomes and "pagar_com_cartao_guardado" in nomes and "adicionar_ao_carrinho" in nomes
+    normal = _nova_ponte()
+    assert "resumo_do_pedido" not in [d.name for t in normal._ferramentas() for d in t.function_declarations]
+
+    s1 = _SessaoLiveFake(None)
+    ws = _WSFake()
+    with _ponte_com([s1]):
+        tarefa = await _iniciar(bridge, ws)
+        await _esperar(lambda: len(s1.client_contents) == 1)
+        s1.injetar([gtypes.LiveServerMessage(tool_call=gtypes.LiveServerToolCall(function_calls=[
+            gtypes.FunctionCall(id="fc9", name="resumo_do_pedido", args={"tipo_entrega": "entrega"})]))])
+        await _esperar(lambda: "tool_app" in ws.tipos(), msg="o pedido da ferramenta não chegou ao app")
+        pedido = next(e for e in ws.enviados if e["type"] == "tool_app")
+        assert pedido["name"] == "resumo_do_pedido" and pedido["args"] == {"tipo_entrega": "entrega"}, pedido
+        ws._entrada.put_nowait({"type": "tool_result", "id": "fc9", "result": {"total": 14.5}})
+        await _esperar(lambda: getattr(s1, "tool_responses", None), msg="a resposta do app não voltou à Gemini")
+        resposta = s1.tool_responses[0]["function_responses"][0]
+        assert resposta.name == "resumo_do_pedido" and resposta.response == {"total": 14.5}, resposta
+        await _encerrar(ws, tarefa)
+    print("OK  - telemóvel bloqueado: ferramentas de checkout vão ao app e a resposta volta à IA")
+
+
 async def teste_prompt_de_voz_manda_uma_pergunta_por_vez():
     """As regras de turno de chamada de voz vão no system_instruction da sessão."""
     capturado = {}
@@ -676,6 +704,7 @@ if __name__ == "__main__":
         await teste_inicio_de_chamada_com_historico_previo_cumprimenta()
         await teste_abertura_sem_historico_cumprimenta_pelo_nome()
         await teste_saudacao_do_app_faz_a_ia_esperar_sem_cumprimentar()
+        await teste_telemovel_bloqueado_fecha_pedido_com_ferramentas_do_app()
         await teste_prompt_de_voz_manda_uma_pergunta_por_vez()
         await teste_interrupcao_do_usuario_e_repassada_ao_app()
         await teste_watchdog_so_encerra_sem_nenhum_frame_do_app()

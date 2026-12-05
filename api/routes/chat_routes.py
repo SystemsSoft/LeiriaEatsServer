@@ -236,10 +236,11 @@ async def chat_voice(
     nome: Optional[str] = None,
     idioma: Optional[str] = None,
     saudacao_app: Optional[str] = None,
+    bloqueado: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
     bridge = GeminiLiveBridge(session_id=session_id, db=db, nome_usuario=nome, idioma=idioma,
-                              saudacao_app=saudacao_app)
+                              saudacao_app=saudacao_app, bloqueado=bloqueado in ("1", "true"))
     await bridge.run(websocket)
 
 

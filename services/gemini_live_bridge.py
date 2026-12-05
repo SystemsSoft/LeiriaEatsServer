@@ -75,6 +75,61 @@ REGRAS DA CHAMADA DE VOZ (prevalecem sobre as regras acima em caso de conflito):
   enviadas automaticamente pela app quando o cliente toca num cartão — e são sempre em português.
   Faça o que pedem, mas responda no idioma em que o cliente tem FALADO na chamada, não no da mensagem."""
 
+# ── Telemóvel bloqueado (assistente "Olá Koma" do app Android, ?bloqueado=1) ─────────────────
+# O cliente não vê o ecrã: o fecho do pedido é feito por voz. Estas duas ferramentas NÃO são
+# executadas aqui: a ponte pede-as ao app ({"type": "tool_app"}) e espera a resposta
+# ({"type": "tool_result"}) — é o app que tem a morada, as taxas de entrega e o cartão guardado,
+# e que cria o pedido pelo mesmo caminho do checkout normal (PlaceOrderUseCase).
+FERRAMENTA_RESUMO_DO_PEDIDO = gtypes.FunctionDeclaration(
+    name="resumo_do_pedido",
+    description=(
+        "Telemóvel bloqueado: calcula no app o resumo para fechar o pedido — itens, subtotal, "
+        "taxa de serviço, taxa de entrega, total, morada de entrega e se o cliente tem cartão "
+        "guardado. Chame depois de o cliente escolher entrega ou recolha."
+    ),
+    parametersJsonSchema={
+        "type": "object",
+        "properties": {
+            "tipo_entrega": {"type": "string", "enum": ["entrega", "recolha"],
+                             "description": "entrega = estafeta leva à morada; recolha = o cliente vai buscar"},
+        },
+        "required": ["tipo_entrega"],
+    },
+)
+FERRAMENTA_PAGAR_COM_CARTAO_GUARDADO = gtypes.FunctionDeclaration(
+    name="pagar_com_cartao_guardado",
+    description=(
+        "Telemóvel bloqueado: cria o pedido e paga com o cartão guardado do cliente. Só chame "
+        "depois de o cliente confirmar o resumo e dizer os 3 últimos dígitos do cartão."
+    ),
+    parametersJsonSchema={
+        "type": "object",
+        "properties": {
+            "tipo_entrega": {"type": "string", "enum": ["entrega", "recolha"]},
+            "ultimos_digitos": {"type": "string", "description": "Os 3 últimos dígitos do cartão, como o cliente disse (só números)"},
+        },
+        "required": ["tipo_entrega", "ultimos_digitos"],
+    },
+)
+FERRAMENTAS_DO_APP = {"resumo_do_pedido", "pagar_com_cartao_guardado"}
+# Criar o pedido e cobrar o cartão (Stripe) pode demorar; sem resposta do app, a IA avisa o cliente.
+TIMEOUT_FERRAMENTA_DO_APP = 45.0
+
+INSTRUCAO_TELEMOVEL_BLOQUEADO = """
+
+TELEMÓVEL BLOQUEADO (esta chamada foi aberta pelo assistente de voz com o ecrã bloqueado — o cliente
+NÃO vê o ecrã nem cartões; tudo é dito por voz). Quando o cliente quiser finalizar/pagar o pedido:
+1. NÃO use mostrar_sacola. Se a sacola estiver vazia, diga-o.
+2. Pergunte se é para ENTREGA ou RECOLHA no restaurante (se a sacola tiver Caixa Surpresa, só há recolha).
+3. Chame resumo_do_pedido com o tipo escolhido e diga ao cliente, numa ou duas frases: o tipo de
+   entrega (com a morada, se for entrega), o subtotal, as taxas e o TOTAL em euros. Pergunte se confirma.
+4. Se ele confirmar e o resumo indicar tem_cartao_guardado=true, peça os 3 ÚLTIMOS dígitos do cartão
+   (diga a marca do cartão) e chame pagar_com_cartao_guardado. Se os dígitos não conferirem, peça de novo.
+5. Se tem_cartao_guardado=false (ou o pagamento precisar do ecrã), explique que é preciso desbloquear
+   o telemóvel e abrir a app Leiria Eats para inserir o cartão — a sacola fica guardada lá.
+6. Com o pagamento aprovado, diga que o pedido foi feito, o número e o estado que vier no resultado.
+Nunca invente valores: use só os que vierem das ferramentas."""
+
 # Sem NENHUM frame de nenhum lado por esse tempo — sessão morta de vez, encerra tudo.
 # (Não existe mais um timeout de "sem resposta da Gemini": um usuário em silêncio
 # normal — pensando, ainda não respondeu — também fica sem receber nada da Gemini
@@ -120,7 +175,8 @@ class GeminiLiveBridge:
     """
 
     def __init__(self, session_id: str, db: Session, nome_usuario: Optional[str] = None,
-                 idioma: Optional[str] = None, saudacao_app: Optional[str] = None):
+                 idioma: Optional[str] = None, saudacao_app: Optional[str] = None,
+                 bloqueado: bool = False):
         self.session_id = session_id
         self.db = db
         # Idioma do telemóvel (query param ?idioma=, ex.: "en-US"): define a língua da voz e da
@@ -137,6 +193,10 @@ class GeminiLiveBridge:
         # Assistente "Olá Koma" do app (Android): o próprio app já cumprimentou o cliente com uma
         # frase pré-gravada (?saudacao_app=) — a IA não cumprimenta de novo (poupa tokens) e fica
         # à espera do pedido. Ausente = a IA cumprimenta, como antes.
+        # Telemóvel bloqueado: fecho do pedido por voz, com as ferramentas do app (ver
+        # FERRAMENTAS_DO_APP). Pedidos pendentes ao app: id da chamada → futuro da resposta.
+        self.bloqueado = bool(bloqueado)
+        self._ferramentas_pendentes: Dict[str, asyncio.Future] = {}
         self.saudacao_app = " ".join((saudacao_app or "").replace('"', "").split())[:200]
         # Fala em andamento de cada lado, ainda não gravada no histórico — ver _acumular_fala.
         self._fala_em_curso: Dict[str, str] = {"user": "", "assistant": ""}
@@ -285,12 +345,38 @@ class GeminiLiveBridge:
         """
         respostas = []
         for fc in tool_call.function_calls:
+            if fc.name in FERRAMENTAS_DO_APP:
+                resultado = await self._executar_no_app(fc)
+                respostas.append(gtypes.FunctionResponse(id=fc.id, name=fc.name, response=resultado))
+                continue
             resultado = HybridAIService._executar_ferramenta(
                 fc.name, dict(fc.args or {}), self.session, self.found_products, estado_turno
             )
             respostas.append(gtypes.FunctionResponse(id=fc.id, name=fc.name, response=resultado))
         SessionManager.save(self.session)
         return respostas
+
+    async def _executar_no_app(self, fc) -> Dict:
+        """Ferramenta do telemóvel bloqueado: o app executa-a e devolve o resultado."""
+        if not self.bloqueado:
+            return {"erro": "Ferramenta só disponível com o telemóvel bloqueado."}
+        id_chamada = fc.id or f"app-{int(time.time() * 1000)}"
+        futuro = asyncio.get_running_loop().create_future()
+        self._ferramentas_pendentes[id_chamada] = futuro
+        try:
+            await self._enviar_ao_app({"type": "tool_app", "id": id_chamada, "name": fc.name,
+                                       "args": dict(fc.args or {})})
+            return await asyncio.wait_for(futuro, timeout=TIMEOUT_FERRAMENTA_DO_APP)
+        except asyncio.TimeoutError:
+            return {"erro": "O telemóvel não respondeu a tempo. Peça ao cliente para abrir a app."}
+        finally:
+            self._ferramentas_pendentes.pop(id_chamada, None)
+
+    def _receber_resultado_do_app(self, frame: Dict):
+        futuro = self._ferramentas_pendentes.get(str(frame.get("id") or ""))
+        if futuro is not None and not futuro.done():
+            resultado = frame.get("result")
+            futuro.set_result(resultado if isinstance(resultado, dict) else {"resultado": resultado})
 
     def _instrucao_idioma(self) -> str:
         """Com o telemóvel noutro idioma, a saudação inicial (antes de o cliente falar) já sai
@@ -299,6 +385,13 @@ class GeminiLiveBridge:
             return ""
         return (f"\n\nIDIOMA DA CHAMADA: o telemóvel do cliente está em {self.codigo_voz}. "
                 "Cumprimente e fale nesse idioma, a não ser que o cliente fale noutro.\n")
+
+    def _ferramentas(self) -> List[gtypes.Tool]:
+        if not self.bloqueado:
+            return GeminiSalesAgent._TOOLS
+        declaracoes = [d for t in GeminiSalesAgent._TOOLS for d in (t.function_declarations or [])]
+        return [gtypes.Tool(function_declarations=declaracoes + [
+            FERRAMENTA_RESUMO_DO_PEDIDO, FERRAMENTA_PAGAR_COM_CARTAO_GUARDADO])]
 
     async def _attempt_session(self, client: genai.Client, key_label: str) -> str:
         """Abre UMA sessão Live com uma chave e faz o relay bidirecional até algo
@@ -325,9 +418,10 @@ class GeminiLiveBridge:
             system_instruction=gtypes.Content(parts=[gtypes.Part(
                 text=(GeminiSalesAgent._system_instruction_fc + INSTRUCAO_CHAMADA_DE_VOZ
                       + self._instrucao_idioma()
+                      + (INSTRUCAO_TELEMOVEL_BLOQUEADO if self.bloqueado else "")
                       + _catalogo_para_prompt(self.found_products))
             )]),
-            tools=GeminiSalesAgent._TOOLS,
+            tools=self._ferramentas(),
             # ATENÇÃO: a doc da Live API diz que proactive_audio NÃO é suportado por
             # gemini-3.1-flash-live-preview (só pelos modelos native-audio) — a API aceita o
             # campo em v1alpha (ver run()), mas não há prova de que faça algo aqui. Ele foi
@@ -509,6 +603,8 @@ class GeminiLiveBridge:
                         await live_session.send_realtime_input(
                             audio=gtypes.Blob(data=pcm, mime_type="audio/pcm;rate=16000")
                         )
+                    elif tipo == "tool_result":
+                        self._receber_resultado_do_app(frame)
                     elif tipo == "text":
                         # Pedido ESCRITO dentro da ligação: o app manda isto quando o usuário toca no "+" de
                         # um card e escolhe a quantidade ("Adicionar 2 Pizza X ao meu carrinho.") — por baixo
