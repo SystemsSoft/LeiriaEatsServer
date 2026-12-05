@@ -397,6 +397,13 @@ async def teste_telemovel_bloqueado_fecha_pedido_com_ferramentas_do_app():
     normal = _nova_ponte()
     assert "resumo_do_pedido" not in [d.name for t in normal._ferramentas() for d in t.function_declarations]
 
+    # pagar_com_cartao_guardado aceita um "pin" opcional (segunda confirmação com o PIN de voz —
+    # ver CheckoutPorVoz.kt no app), sem torná-lo obrigatório (nem sempre há PIN definido).
+    declaracao_pagar = next(d for t in bridge._ferramentas() for d in t.function_declarations
+                             if d.name == "pagar_com_cartao_guardado")
+    assert "pin" in declaracao_pagar.parameters_json_schema["properties"]
+    assert "pin" not in declaracao_pagar.parameters_json_schema["required"]
+
     s1 = _SessaoLiveFake(None)
     ws = _WSFake()
     with _ponte_com([s1]):

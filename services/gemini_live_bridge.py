@@ -100,13 +100,16 @@ FERRAMENTA_PAGAR_COM_CARTAO_GUARDADO = gtypes.FunctionDeclaration(
     name="pagar_com_cartao_guardado",
     description=(
         "Telemóvel bloqueado: cria o pedido e paga com o cartão guardado do cliente. Só chame "
-        "depois de o cliente confirmar o resumo e dizer os 3 últimos dígitos do cartão."
+        "depois de o cliente confirmar o resumo, dizer os 3 últimos dígitos do cartão E (se o "
+        "resumo indicou telemovel_desbloqueado=false) dizer o PIN de voz ou avisar que já "
+        "desbloqueou o telemóvel. Se o app recusar por isso, pode chamar de novo com o PIN certo."
     ),
     parametersJsonSchema={
         "type": "object",
         "properties": {
             "tipo_entrega": {"type": "string", "enum": ["entrega", "recolha"]},
             "ultimos_digitos": {"type": "string", "description": "Os 3 últimos dígitos do cartão, como o cliente disse (só números)"},
+            "pin": {"type": "string", "description": "O PIN de voz de 4 dígitos, se o cliente o disse (só números; omita se não disse)"},
         },
         "required": ["tipo_entrega", "ultimos_digitos"],
     },
@@ -124,7 +127,15 @@ NÃO vê o ecrã nem cartões; tudo é dito por voz). Quando o cliente quiser fi
 3. Chame resumo_do_pedido com o tipo escolhido e diga ao cliente, numa ou duas frases: o tipo de
    entrega (com a morada, se for entrega), o subtotal, as taxas e o TOTAL em euros. Pergunte se confirma.
 4. Se ele confirmar e o resumo indicar tem_cartao_guardado=true, peça os 3 ÚLTIMOS dígitos do cartão
-   (diga a marca do cartão) e chame pagar_com_cartao_guardado. Se os dígitos não conferirem, peça de novo.
+   (diga a marca do cartão). O resumo também diz como confirmar que é o próprio cliente — SEGUNDA
+   confirmação, além dos dígitos, porque os dígitos por si só não são segredo:
+   - se telemovel_desbloqueado=true, não precisa de mais nada;
+   - se telemovel_desbloqueado=false e pin_de_voz_definido=true, peça também o PIN de voz de 4 dígitos;
+   - se telemovel_desbloqueado=false e pin_de_voz_definido=false, diga que para pagar é preciso
+     desbloquear o telemóvel (ou definir um PIN de voz no perfil, numa próxima vez) — não chame
+     pagar_com_cartao_guardado nesse caso, explique e espere.
+   Com o que o cliente disser, chame pagar_com_cartao_guardado. Se os dígitos ou o PIN não
+   conferirem (erro da ferramenta), explique o que faltou e peça de novo.
 5. Se tem_cartao_guardado=false (ou o pagamento precisar do ecrã), explique que é preciso desbloquear
    o telemóvel e abrir a app Leiria Eats para inserir o cartão — a sacola fica guardada lá.
 6. Com o pagamento aprovado, diga que o pedido foi feito, o número e o estado que vier no resultado.
