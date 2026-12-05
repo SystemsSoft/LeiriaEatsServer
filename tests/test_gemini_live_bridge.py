@@ -418,6 +418,15 @@ async def teste_telemovel_bloqueado_fecha_pedido_com_ferramentas_do_app():
         await _esperar(lambda: getattr(s1, "tool_responses", None), msg="a resposta do app não voltou à Gemini")
         resposta = s1.tool_responses[0]["function_responses"][0]
         assert resposta.name == "resumo_do_pedido" and resposta.response == {"total": 14.5}, resposta
+
+        # encerrar_conversa: o app só é avisado depois do turno em que a IA se despede
+        s1.injetar([gtypes.LiveServerMessage(tool_call=gtypes.LiveServerToolCall(function_calls=[
+            gtypes.FunctionCall(id="fc10", name="encerrar_conversa", args={})]))])
+        await _esperar(lambda: len(s1.tool_responses) == 2)
+        assert "end_call" not in ws.tipos()
+        s1.injetar([gtypes.LiveServerMessage(server_content=gtypes.LiveServerContent(turn_complete=True))])
+        await _esperar(lambda: "end_call" in ws.tipos(), msg="o app não foi avisado do fim da conversa")
+        assert ws.tipos().index("end_call") > ws.tipos().index("turn_complete")
         await _encerrar(ws, tarefa)
     print("OK  - telemóvel bloqueado: ferramentas de checkout vão ao app e a resposta volta à IA")
 

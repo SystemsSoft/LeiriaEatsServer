@@ -115,6 +115,14 @@ FERRAMENTA_PAGAR_COM_CARTAO_GUARDADO = gtypes.FunctionDeclaration(
     },
 )
 FERRAMENTAS_DO_APP = {"resumo_do_pedido", "pagar_com_cartao_guardado"}
+
+# Fecha a ligação do assistente "Olá Koma": o app volta a escutar só a frase de ativação.
+FERRAMENTA_ENCERRAR_CONVERSA = gtypes.FunctionDeclaration(
+    name="encerrar_conversa",
+    description=("Encerra a chamada depois de o cliente dizer que não quer mais nada. "
+                 "Despeça-se numa frase curta ANTES de a chamar."),
+    parameters_json_schema={"type": "object", "properties": {}},
+)
 # Criar o pedido e cobrar o cartão (Stripe) pode demorar; sem resposta do app, a IA avisa o cliente.
 TIMEOUT_FERRAMENTA_DO_APP = 45.0
 
@@ -140,7 +148,12 @@ por voz). Quando o cliente quiser finalizar/pagar o pedido:
 5. Se tem_cartao_guardado=false (ou o pagamento precisar do ecrã), explique que é preciso desbloquear
    o telemóvel e abrir a app Leiria Eats para inserir o cartão — a sacola fica guardada lá.
 6. Com o pagamento aprovado, diga que o pedido foi feito, o número e o estado que vier no resultado.
-Nunca invente valores: use só os que vierem das ferramentas."""
+Nunca invente valores: use só os que vierem das ferramentas.
+
+FIM DA CONVERSA: depois de confirmar o pedido feito, pergunte se o cliente deseja mais alguma coisa.
+Quando ele disser que não (ou se despedir, ou pedir para parar, em qualquer momento), despeça-se numa
+frase curta e chame encerrar_conversa. Depois disso não diga mais nada. Não a chame enquanto houver
+uma pergunta sua sem resposta ou um pagamento por concluir que o cliente ainda queira fazer."""
 
 # Sem NENHUM frame de nenhum lado por esse tempo — sessão morta de vez, encerra tudo.
 # (Não existe mais um timeout de "sem resposta da Gemini": um usuário em silêncio
@@ -209,6 +222,8 @@ class GeminiLiveBridge:
         # FERRAMENTAS_DO_APP). Pedidos pendentes ao app: id da chamada → futuro da resposta.
         self.bloqueado = bool(bloqueado)
         self._ferramentas_pendentes: Dict[str, asyncio.Future] = {}
+        # encerrar_conversa chamada: o app só é avisado no fim do turno, depois da despedida.
+        self._encerrar_apos_turno = False
         self.saudacao_app = " ".join((saudacao_app or "").replace('"', "").split())[:200]
         # Fala em andamento de cada lado, ainda não gravada no histórico — ver _acumular_fala.
         self._fala_em_curso: Dict[str, str] = {"user": "", "assistant": ""}
@@ -361,6 +376,10 @@ class GeminiLiveBridge:
                 resultado = await self._executar_no_app(fc)
                 respostas.append(gtypes.FunctionResponse(id=fc.id, name=fc.name, response=resultado))
                 continue
+            if fc.name == FERRAMENTA_ENCERRAR_CONVERSA.name:
+                self._encerrar_apos_turno = self.bloqueado
+                respostas.append(gtypes.FunctionResponse(id=fc.id, name=fc.name, response={"ok": True}))
+                continue
             resultado = HybridAIService._executar_ferramenta(
                 fc.name, dict(fc.args or {}), self.session, self.found_products, estado_turno
             )
@@ -403,7 +422,8 @@ class GeminiLiveBridge:
             return GeminiSalesAgent._TOOLS
         declaracoes = [d for t in GeminiSalesAgent._TOOLS for d in (t.function_declarations or [])]
         return [gtypes.Tool(function_declarations=declaracoes + [
-            FERRAMENTA_RESUMO_DO_PEDIDO, FERRAMENTA_PAGAR_COM_CARTAO_GUARDADO])]
+            FERRAMENTA_RESUMO_DO_PEDIDO, FERRAMENTA_PAGAR_COM_CARTAO_GUARDADO,
+            FERRAMENTA_ENCERRAR_CONVERSA])]
 
     async def _attempt_session(self, client: genai.Client, key_label: str) -> str:
         """Abre UMA sessão Live com uma chave e faz o relay bidirecional até algo
@@ -596,12 +616,16 @@ class GeminiLiveBridge:
                             # ignora este tipo de evento desconhecido, sem quebrar).
                             self._fechar_fala()
                             self._reiniciar_turno_da_ia()
+                            self._encerrar_apos_turno = False  # o cliente ainda tem algo a dizer
                             await self._enviar_ao_app({"type": "interrupted"})
                         if sc.turn_complete:
                             self._fechar_fala()
                             self._reiniciar_turno_da_ia()
                             SessionManager.save(self.session)
                             await self._enviar_ao_app({"type": "turn_complete"})
+                            if self._encerrar_apos_turno:
+                                self._encerrar_apos_turno = False
+                                await self._enviar_ao_app({"type": "end_call"})
 
             async def app_para_gemini():
                 nonlocal last_any_at
