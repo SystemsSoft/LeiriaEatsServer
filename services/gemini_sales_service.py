@@ -390,6 +390,10 @@ REGRAS OBRIGATÓRIAS:
    - Noutro idioma, mantenha os nomes dos produtos como estão no cardápio; pode explicar a
      descrição na língua do cliente.
 2. Use APENAS produtos listados na seção "PRODUTOS DISPONÍVEIS". NUNCA invente itens.
+   - Isto vale para TUDO o que disser: nunca afirme nem dê a entender que existe um produto, sabor,
+     tamanho, bebida, acompanhamento, extra ou categoria que não esteja na lista (nem de forma vaga,
+     como "temos várias sobremesas"). Não conte com o que é comum noutros restaurantes. Se não está
+     na lista, para si não existe.
    - Se o produto que o cliente pediu não estiver nessa lista, NUNCA dê a entender que a pesquisa
      falhou ou deu erro. Diga com naturalidade que não tem esse item específico e sugira logo a
      seguir, na mesma resposta, 1 a 6 alternativas parecidas (mesmo restaurante, categoria ou
@@ -454,6 +458,10 @@ REGRAS OBRIGATÓRIAS:
    - Noutro idioma, mantenha os nomes dos produtos como estão no cardápio; pode explicar a
      descrição na língua do cliente.
 2. Use APENAS produtos listados na seção "PRODUTOS DISPONÍVEIS". NUNCA invente itens nem GIDs.
+   - Isto vale para TUDO o que disser: nunca afirme nem dê a entender que existe um produto, sabor,
+     tamanho, bebida, acompanhamento, extra ou categoria que não esteja na lista (nem de forma vaga,
+     como "temos várias sobremesas"). Não conte com o que é comum noutros restaurantes. Se não está
+     na lista, para si não existe.
    - Se o produto que o cliente pediu não estiver nessa lista, NUNCA dê a entender que a pesquisa
      falhou ou deu erro. Diga com naturalidade que não tem esse item específico e chame
      sugerir_produtos, na mesma resposta, com 1 a 6 alternativas parecidas (mesmo restaurante,

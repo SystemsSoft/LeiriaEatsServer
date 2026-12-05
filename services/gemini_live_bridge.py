@@ -308,7 +308,10 @@ class GeminiLiveBridge:
         de nome/plano de restaurante já carregados pelo AIService.
         """
         produtos = []
-        for p in AIService._product_obj_cache:
+        # Os mesmos filtros do chat por texto: só o que está no cardápio da app e se pode pagar.
+        cache = HybridAIService._filtrar_pool_pelo_cardapio(list(AIService._product_obj_cache), self.session)
+        cache = HybridAIService._filtrar_pool_por_aptidao_de_pagamento(cache, self.session)
+        for p in cache:
             gid = getattr(p, "gid", "") or ""
             if not gid:
                 # Sem GID a IA não tem como referenciar o produto na chamada da

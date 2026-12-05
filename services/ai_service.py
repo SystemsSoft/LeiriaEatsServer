@@ -33,6 +33,8 @@ class AIService:
     _product_by_id: dict = {}  # {id: Product} — evita O(n) por lookup (F2.2 do plano)
     _restaurant_name_by_product_id: dict = {}  # {id: restaurant_name} — ver Fase 2.3 do PLANO_LIMITE_RESTAURANTES.md
     _restaurant_plan_by_product_id: dict = {}  # {id: restaurant_plan} — "ESSENCE"/"SMART", usado pra separar sugestões no chat
+    # GIDs dos restaurantes que a app mostra aos clientes (status ACTIVE, ver catalogo_routes.py).
+    _restaurantes_visiveis: set = set()
     _restaurantes_aptos_pagamento: set = set()  # GIDs com conta Stripe apta a receber (Fase 0, PLANO_PAGAMENTO_2_ETAPAS.md)
     # {product_id: (pickup_start, pickup_end)} — janela de recolha da Caixa Surpresa do
     # restaurante dono do produto ("HH:mm" ou None). Mesmo motivo de
@@ -627,6 +629,7 @@ class AIService:
         restaurant_name_by_product_id = dict(cls._restaurant_name_by_product_id)
         restaurant_plan_by_product_id = dict(cls._restaurant_plan_by_product_id)
         restaurant_surprise_box_window_by_product_id = dict(cls._restaurant_surprise_box_window_by_product_id)
+        restaurantes_visiveis = set(cls._restaurantes_visiveis)
         embeddings_products = cls._embeddings_products
 
         idx_existente = next((i for i, p in enumerate(product_obj_cache) if p.id == product_id), None)
@@ -663,6 +666,11 @@ class AIService:
 
             product_by_id[product.id] = product
             if restaurant:
+                if getattr(restaurant, "gid", None):
+                    if getattr(restaurant, "status", None) == "ACTIVE":
+                        restaurantes_visiveis.add(restaurant.gid)
+                    else:
+                        restaurantes_visiveis.discard(restaurant.gid)
                 restaurant_name_by_product_id[product.id] = restaurant.name
                 restaurant_plan_by_product_id[product.id] = getattr(restaurant, "plan", None)
                 restaurant_surprise_box_window_by_product_id[product.id] = (
@@ -677,8 +685,18 @@ class AIService:
         cls._restaurant_name_by_product_id = restaurant_name_by_product_id
         cls._restaurant_plan_by_product_id = restaurant_plan_by_product_id
         cls._restaurant_surprise_box_window_by_product_id = restaurant_surprise_box_window_by_product_id
+        cls._restaurantes_visiveis = restaurantes_visiveis
         cls._embeddings_products = embeddings_products
         cls._publicar_alteracao_indice()
+
+    @classmethod
+    def produto_no_cardapio(cls, produto) -> bool:
+        """O cliente pode pedir este produto: não está esgotado e o restaurante aparece na app.
+        Sem nenhum restaurante visível carregado (índice por carregar) não filtra pelo restaurante."""
+        if getattr(produto, "is_available", True) is False:
+            return False
+        visiveis = cls._restaurantes_visiveis
+        return not visiveis or (getattr(produto, "restaurant_gid", "") or "") in visiveis
 
     @staticmethod
     def _texto_para_indice(p, categoria_restaurante: str) -> str:
@@ -807,6 +825,10 @@ class AIService:
                and getattr(r, "stripe_onboarding_completed", False)
         }
 
+        restaurantes_visiveis = {
+            r.gid for r in restaurants if getattr(r, "gid", None) and getattr(r, "status", None) == "ACTIVE"
+        }
+
         for r in restaurants:
             for p in r.products:
                 text = cls._texto_para_indice(p, r.category)
@@ -842,6 +864,7 @@ class AIService:
         cls._restaurant_plan_by_product_id = restaurant_plan_by_product_id
         cls._restaurant_surprise_box_window_by_product_id = restaurant_surprise_box_window_by_product_id
         cls._restaurantes_aptos_pagamento = restaurantes_aptos_pagamento
+        cls._restaurantes_visiveis = restaurantes_visiveis
         cls._embeddings_products = embeddings_products
 
     @classmethod

@@ -192,6 +192,13 @@ class HybridAIService:
         ]
 
     @staticmethod
+    def _filtrar_pool_pelo_cardapio(candidate_pool: list, session: UserSession) -> list:
+        """A IA só oferece o que o cliente encontra e pode pedir na app: nada esgotado nem de
+        restaurante que a app não mostra. Itens já no carrinho ficam, para poderem ser removidos."""
+        ids_no_carrinho = {item.product_id for item in session.cart}
+        return [p for p in candidate_pool if p.id in ids_no_carrinho or AIService.produto_no_cardapio(p)]
+
+    @staticmethod
     def _filtrar_pool_por_aptidao_de_pagamento(candidate_pool: list, session: UserSession) -> list:
         """
         Fase 0 do PLANO_PAGAMENTO_2_ETAPAS.md — a IA nunca oferece produto de restaurante
@@ -596,6 +603,7 @@ class HybridAIService:
         # PLANO_LIMITE_RESTAURANTES.md, Fase 3.1
         candidate_pool = HybridAIService._filtrar_pool_por_restaurantes_travados(candidate_pool, session)
         # PLANO_PAGAMENTO_2_ETAPAS.md, Fase 0
+        candidate_pool = HybridAIService._filtrar_pool_pelo_cardapio(candidate_pool, session)
         candidate_pool = HybridAIService._filtrar_pool_por_aptidao_de_pagamento(candidate_pool, session)
         candidate_pool = HybridAIService._filtrar_pool_por_caixa_surpresa(
             candidate_pool, session, intent_info.get("details", {}).get("mentions_surprise_box", False)
@@ -1053,6 +1061,7 @@ class HybridAIService:
         # PLANO_LIMITE_RESTAURANTES.md, Fase 3.1
         candidate_pool = HybridAIService._filtrar_pool_por_restaurantes_travados(candidate_pool, session)
         # PLANO_PAGAMENTO_2_ETAPAS.md, Fase 0
+        candidate_pool = HybridAIService._filtrar_pool_pelo_cardapio(candidate_pool, session)
         candidate_pool = HybridAIService._filtrar_pool_por_aptidao_de_pagamento(candidate_pool, session)
         candidate_pool = HybridAIService._filtrar_pool_por_caixa_surpresa(
             candidate_pool, session, intent_info.get("details", {}).get("mentions_surprise_box", False)
