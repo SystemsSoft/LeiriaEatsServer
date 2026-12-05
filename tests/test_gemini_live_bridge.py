@@ -395,6 +395,9 @@ async def teste_telemovel_bloqueado_fecha_pedido_com_ferramentas_do_app():
     nomes = [d.name for t in bridge._ferramentas() for d in t.function_declarations]
     assert "resumo_do_pedido" in nomes and "pagar_com_cartao_guardado" in nomes and "adicionar_ao_carrinho" in nomes
     assert "estado_do_pedido" in nomes and "estado_do_pedido" in ponte.FERRAMENTAS_DO_APP
+    # a IA não pode oferecer o que a app não faz (ex.: cancelar um pedido depois de dar o estado)
+    assert "NUNCA pergunte nem sugira cancelar" in ponte.INSTRUCAO_CHAMADA_DE_VOZ
+    assert "Cancelar pedidos não é possível" in ponte.INSTRUCAO_TELEMOVEL_BLOQUEADO
     normal = _nova_ponte()
     assert "resumo_do_pedido" not in [d.name for t in normal._ferramentas() for d in t.function_declarations]
 
