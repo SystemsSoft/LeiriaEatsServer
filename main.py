@@ -19,7 +19,7 @@ import os
 
 
 from api.routes import product_routes, search_routes, chat_routes, order_routes, auth_routes, upload_routes, \
-    company_routes, catalogo_routes, cliente_routes
+    company_routes, catalogo_routes, cliente_routes, admin_routes
 from api.routes import drivers as driver_routes
 from services.courier_notification_service import courier_notification_worker
 
@@ -94,6 +94,7 @@ app.include_router(catalogo_routes.router)  # /restaurants, /restaurants/categor
 app.include_router(company_routes.router)
 app.include_router(driver_routes.router)   # /drivers/*
 app.include_router(cliente_routes.router)  # /clientes/registo
+app.include_router(admin_routes.router)    # /admin/api/* — painel do CTO
 
 @app.on_event("startup")
 async def startup_event():
@@ -161,6 +162,9 @@ app.mount("/assets", StaticFiles(directory="static/assets"), name="assets")
 # e por isso cai na mesma origem, sem CORS. Tem de vir ANTES do mount de "/" abaixo: senão
 # esse mount, por ser um prefixo de tudo, "engolia" os pedidos a /komapartner primeiro.
 app.mount("/komapartner", StaticFiles(directory="static_komapartner", html=True), name="komapartner")
+# Painel do CTO (static_admin/): só a página; os dados vêm de /admin/api/*, que exige login + 2FA.
+# Também antes do mount de "/" pelo mesmo motivo.
+app.mount("/admin", StaticFiles(directory="static_admin", html=True), name="admin")
 app.mount("/", StaticFiles(directory="static", html=True), name="static")
 
 # 3. Rota de fallback para o Flutter (Deep Linking)

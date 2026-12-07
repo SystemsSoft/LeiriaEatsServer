@@ -30,8 +30,10 @@ from fastapi import HTTPException
 RESTAURANTE = "restaurante"
 ESTAFETA = "estafeta"
 CLIENTE = "cliente"
+ADMIN = "admin"  # painel do CTO (/admin): sempre obrigatório, sem transição
 
-_VALIDADE_DIAS = {RESTAURANTE: 30, ESTAFETA: 30, CLIENTE: None}  # cliente: token do aparelho, sem prazo
+# cliente: token do aparelho, sem prazo; admin: 12 h (um dia de trabalho, depois volta a pedir o 2FA)
+_VALIDADE_DIAS = {RESTAURANTE: 30, ESTAFETA: 30, CLIENTE: None, ADMIN: 0.5}
 
 
 def _segredo() -> bytes:

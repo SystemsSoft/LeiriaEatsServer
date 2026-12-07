@@ -415,3 +415,68 @@ class DeliveryZoneDB(Base):
         UniqueConstraint("restaurant_id", "zone", name="uq_restaurant_zone"),
     )
 
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Painel do CTO (/admin) — contas de administração, registo das ações e telemetria da IA
+# ──────────────────────────────────────────────────────────────────────────────
+
+class AdminDB(Base):
+    """Conta do painel de administração. Criada só pela linha de comandos
+    (scripts/criar_admin.py): não há rota de registo. Entra com senha + código TOTP."""
+    __tablename__ = "admins"
+
+    id = Column(Integer, primary_key=True, index=True)
+    login = Column(String(100), unique=True, nullable=False)
+    password = Column(String(255), nullable=False)          # core/senhas.py (PBKDF2)
+    totp_secret = Column(String(64), nullable=False)        # base32, ver core/totp.py
+    # Último passo de 30 s aceite: o mesmo código não serve duas vezes (alguém que o veja
+    # por cima do ombro não o reutiliza dentro da janela).
+    totp_ultimo_passo = Column(Integer, nullable=False, default=0)
+    ativo = Column(Boolean, nullable=False, default=True)
+    falhas_seguidas = Column(Integer, nullable=False, default=0)
+    bloqueado_ate = Column(DateTime(timezone=True), nullable=True)
+    criado_em = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class AdminAuditoriaDB(Base):
+    """Tudo o que acontece no painel: entradas, falhas de login e ações. Só se acrescenta."""
+    __tablename__ = "admin_auditoria"
+
+    id = Column(Integer, primary_key=True, index=True)
+    criado_em = Column(DateTime(timezone=True), nullable=False, index=True,
+                       default=lambda: datetime.now(timezone.utc))
+    admin_login = Column(String(100), nullable=True, index=True)
+    acao = Column(String(60), nullable=False)       # login_ok | login_falhou | login_bloqueado | ...
+    alvo = Column(String(255), nullable=True)
+    detalhe = Column(Text, nullable=True)           # JSON curto; nunca senhas nem códigos
+    ip = Column(String(64), nullable=True)
+
+
+class TelemetriaTurnoDB(Base):
+    """Uma linha por turno de conversa com a IA (services/telemetry.py). Só métricas: sem o
+    texto do cliente nem da resposta. Apagada ao fim de TELEMETRIA_DIAS_RETENCAO dias."""
+    __tablename__ = "telemetria_turnos"
+
+    id = Column(Integer, primary_key=True, index=True)
+    criado_em = Column(DateTime(timezone=True), nullable=False, index=True,
+                       default=lambda: datetime.now(timezone.utc))
+    session_id = Column(String(8), nullable=True)
+    restaurant_gid = Column(String(255), nullable=True)
+    modelo = Column(String(80), nullable=True)
+    origem = Column(String(30), nullable=True)
+    intent_type = Column(String(50), nullable=True)
+    ms_e5 = Column(Float, nullable=True)
+    ms_pool = Column(Float, nullable=True)
+    ms_ttft = Column(Float, nullable=True)
+    ms_total = Column(Float, nullable=True)
+    pool_size = Column(Integer, nullable=True)
+    tokens_prompt_estimado = Column(Integer, nullable=True)
+    tags_emitidas = Column(Integer, nullable=True)
+    tags_aplicadas = Column(Integer, nullable=True)
+    carrinho_mudou = Column(Boolean, nullable=False, default=False)
+    promessa_de_acao = Column(Boolean, nullable=False, default=False)
+    promessa_sem_execucao = Column(Boolean, nullable=False, default=False)
+    divergencia_de_preco = Column(Boolean, nullable=False, default=False)
+    motivo_fallback = Column(String(120), nullable=True)
+    limite_restaurantes_atingido = Column(Boolean, nullable=False, default=False)

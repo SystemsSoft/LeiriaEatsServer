@@ -11,7 +11,12 @@ sensível sob a LGPD). Loga apenas metadados e métricas.
 """
 import json
 import logging
+import os
+import queue
 import re
+import threading
+import time
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 _logger = logging.getLogger("chat.turn")
@@ -133,6 +138,107 @@ def registrar_turno(
         "limite_restaurantes_atingido": limite_restaurantes_atingido,
     }
     _logger.info(json.dumps(evento, ensure_ascii=False))
+    _guardar_na_base(evento)
+
+
+# ── Gravação na base (painel do CTO, /admin) ────────────────────────────────
+# O turno já foi respondido quando isto corre, mas a escrita na base nunca deve atrasar nem
+# derrubar o chat: o evento vai para uma fila em memória e uma thread grava em lotes. Se a base
+# falhar, o lote perde-se (a linha JSON acima continua no log). TELEMETRIA_NA_BASE=false desliga.
+_COLUNAS_TURNO = (
+    "session_id", "restaurant_gid", "modelo", "origem", "intent_type", "ms_e5", "ms_pool", "ms_ttft",
+    "ms_total", "pool_size", "tokens_prompt_estimado", "tags_emitidas", "tags_aplicadas", "carrinho_mudou",
+    "promessa_de_acao", "promessa_sem_execucao", "divergencia_de_preco", "motivo_fallback",
+    "limite_restaurantes_atingido",
+)
+_fila: "queue.Queue[dict]" = queue.Queue(maxsize=5000)
+_thread_gravacao: Optional[threading.Thread] = None
+_trava_thread = threading.Lock()
+_INTERVALO_GRAVACAO_S = 10
+_TAMANHO_LOTE = 200
+
+
+def _gravacao_ligada() -> bool:
+    return os.getenv("TELEMETRIA_NA_BASE", "true").strip().lower() == "true"
+
+
+def _guardar_na_base(evento: dict) -> None:
+    if not _gravacao_ligada():
+        return
+    linha = {k: evento.get(k) for k in _COLUNAS_TURNO}
+    if isinstance(linha.get("motivo_fallback"), str):
+        linha["motivo_fallback"] = linha["motivo_fallback"][:120]
+    linha["criado_em"] = datetime.now(timezone.utc)
+    try:
+        _fila.put_nowait(linha)
+    except queue.Full:
+        return  # base em baixo há muito tempo: descarta em vez de crescer sem fim
+    _garantir_thread()
+
+
+def _garantir_thread() -> None:
+    global _thread_gravacao
+    if _thread_gravacao is not None and _thread_gravacao.is_alive():
+        return
+    with _trava_thread:
+        if _thread_gravacao is None or not _thread_gravacao.is_alive():
+            _thread_gravacao = threading.Thread(target=_ciclo_gravacao, name="telemetria-base", daemon=True)
+            _thread_gravacao.start()
+
+
+def gravar_pendentes(sessao_factory=None) -> int:
+    """Grava o que está na fila (até um lote). Devolve quantas linhas gravou. Usado pela thread e
+    pelos testes, que passam a sua própria fábrica de sessões."""
+    lote = []
+    while len(lote) < _TAMANHO_LOTE:
+        try:
+            lote.append(_fila.get_nowait())
+        except queue.Empty:
+            break
+    if not lote:
+        return 0
+    from core.sql_models import TelemetriaTurnoDB  # import tardio: telemetry não depende da base
+    if sessao_factory is None:
+        from core.database import SessionLocal as sessao_factory
+    db = sessao_factory()
+    try:
+        db.bulk_insert_mappings(TelemetriaTurnoDB, lote)
+        db.commit()
+        return len(lote)
+    except Exception as e:
+        db.rollback()
+        print(f"⚠️ [Telemetria] Falha ao gravar {len(lote)} turnos na base: {e}")
+        return 0
+    finally:
+        db.close()
+
+
+def apagar_antigos(sessao_factory=None, dias: Optional[int] = None) -> None:
+    dias = dias or int(os.getenv("TELEMETRIA_DIAS_RETENCAO", "90"))
+    from core.sql_models import TelemetriaTurnoDB
+    if sessao_factory is None:
+        from core.database import SessionLocal as sessao_factory
+    db = sessao_factory()
+    try:
+        limite = datetime.now(timezone.utc) - timedelta(days=dias)
+        db.query(TelemetriaTurnoDB).filter(TelemetriaTurnoDB.criado_em < limite).delete(synchronize_session=False)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        print(f"⚠️ [Telemetria] Falha ao apagar turnos antigos: {e}")
+    finally:
+        db.close()
+
+
+def _ciclo_gravacao() -> None:
+    ultima_limpeza = 0.0
+    while True:
+        time.sleep(_INTERVALO_GRAVACAO_S)
+        while gravar_pendentes() == _TAMANHO_LOTE:
+            pass
+        if time.time() - ultima_limpeza > 86400:
+            ultima_limpeza = time.time()
+            apagar_antigos()
 
 
 def registrar_amostra_relevancia(

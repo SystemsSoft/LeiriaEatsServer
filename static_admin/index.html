@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'">
+  <title>Koma Admin</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="ecra-login" class="login" hidden>
+    <form id="form-login" class="cartao login-cartao" autocomplete="on">
+      <h1>Koma · Painel CTO</h1>
+      <label>Login <input name="login" autocomplete="username" required></label>
+      <label>Senha <input name="senha" type="password" autocomplete="current-password" required></label>
+      <label>Código do autenticador
+        <input name="codigo" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
+      </label>
+      <button type="submit">Entrar</button>
+      <p id="erro-login" class="erro" role="alert"></p>
+    </form>
+  </main>
+
+  <div id="ecra-painel" hidden>
+    <header class="topo">
+      <h1>Koma · Painel CTO</h1>
+      <div class="controlos">
+        <div class="segmentos" role="group" aria-label="Período">
+          <button data-dias="1">Hoje</button>
+          <button data-dias="7" aria-pressed="true">7 dias</button>
+          <button data-dias="30">30 dias</button>
+        </div>
+        <button id="recarregar" class="secundario" title="Recarregar">Atualizar</button>
+        <span id="quem" class="tenue"></span>
+        <button id="sair" class="secundario">Sair</button>
+      </div>
+    </header>
+    <p id="estado" class="tenue estado"></p>
+
+    <section aria-labelledby="t-dinheiro">
+      <h2 id="t-dinheiro">Dinheiro</h2>
+      <div id="dinheiro-kpis" class="kpis"></div>
+      <div id="dinheiro-alertas" class="grelha"></div>
+    </section>
+
+    <section aria-labelledby="t-funil">
+      <h2 id="t-funil">Pedidos</h2>
+      <div id="funil-kpis" class="kpis"></div>
+      <div class="grelha">
+        <div class="cartao"><h3>Funil</h3><div id="funil-etapas"></div></div>
+        <div class="cartao"><h3>Pedidos por dia</h3><div id="funil-dia" class="grafico"></div></div>
+      </div>
+      <div id="funil-tabelas" class="grelha"></div>
+    </section>
+
+    <section aria-labelledby="t-ia">
+      <h2 id="t-ia">IA</h2>
+      <div id="ia-kpis" class="kpis"></div>
+      <div class="grelha">
+        <div class="cartao"><h3>Turnos de conversa por dia</h3><div id="ia-dia" class="grafico"></div></div>
+        <div id="ia-fallback" class="cartao"></div>
+      </div>
+      <div id="ia-tabelas" class="grelha"></div>
+    </section>
+
+    <section aria-labelledby="t-auditoria">
+      <h2 id="t-auditoria">Registo de acessos</h2>
+      <div id="auditoria" class="cartao"></div>
+    </section>
+  </div>
+  <div id="dica" class="dica" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
