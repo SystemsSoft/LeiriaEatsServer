@@ -1,0 +1,66 @@
+# Corre todos os tests/test_*.py em cada PR e em cada push para o master.
+#
+# Os testes são scripts (python3 tests/test_x.py) e não usam rede: base em SQLite em memória,
+# Stripe/Gemini/Redis simulados. Nenhum segredo é necessário — e nenhum deve ser adicionado aqui.
+#
+# O torch vem do índice CPU do PyTorch: o do PyPI para Linux traz CUDA (vários GB) que os testes
+# não usam. HF_HUB_OFFLINE garante que nenhum teste descarrega modelos do Hugging Face.
+name: Testes
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HF_HUB_OFFLINE: "1"
+      USE_REDIS: "false"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Instalar dependências
+        run: |
+          python -m pip install --upgrade pip
+          TORCH=$(grep -E '^torch==' requirements.txt)
+          pip install "$TORCH" --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+
+      - name: Compilar
+        run: python -m compileall -q main.py api core services repositories schemas scripts
+
+      - name: Correr testes
+        run: |
+          falhas=()
+          for f in tests/test_*.py; do
+            echo "::group::$f"
+            if timeout 300 python "$f"; then
+              echo "::endgroup::"
+            else
+              echo "::endgroup::"
+              echo "::error file=$f::$f falhou"
+              falhas+=("$f")
+            fi
+          done
+          if [ ${#falhas[@]} -gt 0 ]; then
+            echo "Falharam ${#falhas[@]} testes:"; printf '  %s\n' "${falhas[@]}"
+            exit 1
+          fi
+          echo "Todos os testes passaram."
