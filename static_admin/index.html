@@ -24,13 +24,24 @@
 
   <div id="ecra-painel" hidden>
     <header class="topo">
-      <h1>Koma · Painel CTO</h1>
+      <div class="marca">
+        <h1>Koma · Painel CTO</h1>
+        <nav class="menu" aria-label="Secções do painel">
+          <a href="#geral" data-vista="geral">Visão geral</a>
+          <a href="#restaurantes" data-vista="restaurantes">Restaurantes</a>
+        </nav>
+      </div>
       <div class="controlos">
-        <div class="segmentos" role="group" aria-label="Período">
-          <button data-dias="1">Hoje</button>
-          <button data-dias="7" aria-pressed="true">7 dias</button>
-          <button data-dias="30">30 dias</button>
-        </div>
+        <span id="controlos-geral" class="controlos">
+          <label class="filtro">Restaurante
+            <select id="filtro-restaurante"><option value="">Todos</option></select>
+          </label>
+          <span class="segmentos" role="group" aria-label="Período">
+            <button data-dias="1">Hoje</button>
+            <button data-dias="7" aria-pressed="true">7 dias</button>
+            <button data-dias="30">30 dias</button>
+          </span>
+        </span>
         <button id="recarregar" class="secundario" title="Recarregar">Atualizar</button>
         <span id="quem" class="tenue"></span>
         <button id="sair" class="secundario">Sair</button>
@@ -38,41 +49,55 @@
     </header>
     <p id="estado" class="tenue estado"></p>
 
-    <section aria-labelledby="t-dinheiro">
-      <h2 id="t-dinheiro">Dinheiro</h2>
-      <div id="dinheiro-kpis" class="kpis"></div>
-      <div id="dinheiro-alertas" class="grelha"></div>
-    </section>
+    <div id="vista-geral">
+      <section aria-labelledby="t-dinheiro">
+        <h2 id="t-dinheiro">Dinheiro</h2>
+        <div id="dinheiro-kpis" class="kpis"></div>
+        <div id="dinheiro-alertas" class="grelha"></div>
+      </section>
 
-    <section aria-labelledby="t-funil">
-      <div class="cabeca-seccao">
+      <section aria-labelledby="t-funil">
         <h2 id="t-funil">Pedidos</h2>
-        <label class="filtro">Restaurante
-          <select id="filtro-restaurante"><option value="">Todos</option></select>
-        </label>
-      </div>
-      <div id="funil-kpis" class="kpis"></div>
-      <div class="grelha">
-        <div class="cartao"><h3 id="funil-titulo">Funil</h3><div id="funil-etapas"></div></div>
-        <div class="cartao"><h3>Pedidos por dia</h3><div id="funil-dia" class="grafico"></div></div>
-      </div>
-      <div id="funil-tabelas" class="grelha"></div>
-    </section>
+        <div id="funil-kpis" class="kpis"></div>
+        <div class="grelha">
+          <div class="cartao"><h3 id="funil-titulo">Funil</h3><div id="funil-etapas"></div></div>
+          <div class="cartao"><h3>Pedidos por dia</h3><div id="funil-dia" class="grafico"></div></div>
+        </div>
+        <div id="funil-tabelas" class="grelha"></div>
+      </section>
 
-    <section aria-labelledby="t-ia">
-      <h2 id="t-ia">IA</h2>
-      <div id="ia-kpis" class="kpis"></div>
-      <div class="grelha">
-        <div class="cartao"><h3>Turnos de conversa por dia</h3><div id="ia-dia" class="grafico"></div></div>
-        <div id="ia-fallback" class="cartao"></div>
-      </div>
-      <div id="ia-tabelas" class="grelha"></div>
-    </section>
+      <section aria-labelledby="t-ia">
+        <h2 id="t-ia">IA</h2>
+        <div id="ia-kpis" class="kpis"></div>
+        <div class="grelha">
+          <div class="cartao"><h3>Turnos de conversa por dia</h3><div id="ia-dia" class="grafico"></div></div>
+          <div id="ia-fallback" class="cartao"></div>
+        </div>
+        <h3 class="sub-secao">Custo da IA</h3>
+        <div id="ia-custo"></div>
+        <div id="ia-tabelas" class="grelha"></div>
+      </section>
 
-    <section aria-labelledby="t-auditoria">
-      <h2 id="t-auditoria">Registo de acessos</h2>
-      <div id="auditoria" class="cartao"></div>
-    </section>
+      <section aria-labelledby="t-auditoria">
+        <h2 id="t-auditoria">Registo de acessos e ações</h2>
+        <div id="auditoria" class="cartao"></div>
+      </section>
+    </div>
+
+    <div id="vista-restaurantes" hidden>
+      <section aria-labelledby="t-restaurantes">
+        <h2 id="t-restaurantes">Restaurantes</h2>
+        <div id="rest-kpis" class="kpis"></div>
+        <div class="cartao lista-rest">
+          <div class="cabeca-alerta">
+            <label class="filtro">Procurar <input id="rest-procura" type="search" placeholder="nome ou login"></label>
+            <label class="filtro"><input id="rest-so-problemas" type="checkbox"> Só com problemas</label>
+          </div>
+          <div id="rest-tabela"></div>
+        </div>
+      </section>
+      <section id="rest-detalhe" aria-live="polite" hidden></section>
+    </div>
   </div>
   <div id="dica" class="dica" hidden></div>
   <script src="app.js"></script>

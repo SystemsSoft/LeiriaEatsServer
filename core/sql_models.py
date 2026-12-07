@@ -480,3 +480,24 @@ class TelemetriaTurnoDB(Base):
     divergencia_de_preco = Column(Boolean, nullable=False, default=False)
     motivo_fallback = Column(String(120), nullable=True)
     limite_restaurantes_atingido = Column(Boolean, nullable=False, default=False)
+
+
+class IaUsoDB(Base):
+    """Tokens gastos em cada chamada ao Gemini (services/custo_ia.py) e o custo calculado na hora com a
+    tabela de preços em vigor. Guardado sem prazo: é a base do "custo até ao momento" do painel."""
+    __tablename__ = "ia_uso"
+
+    id = Column(Integer, primary_key=True, index=True)
+    criado_em = Column(DateTime(timezone=True), nullable=False, index=True,
+                       default=lambda: datetime.now(timezone.utc))
+    canal = Column(String(20), nullable=False, index=True)   # texto | voz | tempo_real | pesquisa
+    modelo = Column(String(80), nullable=True)               # o pedido (pode ser um alias "-latest")
+    modelo_versao = Column(String(80), nullable=True)        # o que o Google respondeu que usou
+    sessao = Column(String(40), nullable=True, index=True)   # ligação de tempo real (várias linhas por ligação)
+    entrada_texto = Column(Integer, nullable=False, default=0)
+    entrada_audio = Column(Integer, nullable=False, default=0)
+    entrada_outros = Column(Integer, nullable=False, default=0)  # imagem/vídeo
+    saida_texto = Column(Integer, nullable=False, default=0)     # inclui raciocínio ("thinking")
+    saida_audio = Column(Integer, nullable=False, default=0)
+    estimado = Column(Boolean, nullable=False, default=False)    # tokens estimados (sem contagem da API)
+    custo_usd = Column(Float, nullable=True)                     # None = modelo sem preço na tabela

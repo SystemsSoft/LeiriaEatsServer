@@ -151,7 +151,8 @@ _COLUNAS_TURNO = (
     "promessa_de_acao", "promessa_sem_execucao", "divergencia_de_preco", "motivo_fallback",
     "limite_restaurantes_atingido",
 )
-_fila: "queue.Queue[dict]" = queue.Queue(maxsize=5000)
+# Itens: (tabela, linha). "turno" -> telemetria_turnos; "uso" -> ia_uso (services/custo_ia.py).
+_fila: "queue.Queue[tuple]" = queue.Queue(maxsize=5000)
 _thread_gravacao: Optional[threading.Thread] = None
 _trava_thread = threading.Lock()
 _INTERVALO_GRAVACAO_S = 10
@@ -168,9 +169,16 @@ def _guardar_na_base(evento: dict) -> None:
     linha = {k: evento.get(k) for k in _COLUNAS_TURNO}
     if isinstance(linha.get("motivo_fallback"), str):
         linha["motivo_fallback"] = linha["motivo_fallback"][:120]
-    linha["criado_em"] = datetime.now(timezone.utc)
+    enfileirar("turno", linha)
+
+
+def enfileirar(tabela: str, linha: dict) -> None:
+    """Põe uma linha na fila de gravação em lote (nunca bloqueia nem lança)."""
+    if not _gravacao_ligada():
+        return
+    linha.setdefault("criado_em", datetime.now(timezone.utc))
     try:
-        _fila.put_nowait(linha)
+        _fila.put_nowait((tabela, linha))
     except queue.Full:
         return  # base em baixo há muito tempo: descarta em vez de crescer sem fim
     _garantir_thread()
@@ -197,17 +205,21 @@ def gravar_pendentes(sessao_factory=None) -> int:
             break
     if not lote:
         return 0
-    from core.sql_models import TelemetriaTurnoDB  # import tardio: telemetry não depende da base
+    from core.sql_models import IaUsoDB, TelemetriaTurnoDB  # import tardio: telemetry não depende da base
+    tabelas = {"turno": TelemetriaTurnoDB, "uso": IaUsoDB}
     if sessao_factory is None:
         from core.database import SessionLocal as sessao_factory
     db = sessao_factory()
     try:
-        db.bulk_insert_mappings(TelemetriaTurnoDB, lote)
+        for nome, modelo in tabelas.items():
+            linhas = [linha for t, linha in lote if t == nome]
+            if linhas:
+                db.bulk_insert_mappings(modelo, linhas)
         db.commit()
         return len(lote)
     except Exception as e:
         db.rollback()
-        print(f"⚠️ [Telemetria] Falha ao gravar {len(lote)} turnos na base: {e}")
+        print(f"⚠️ [Telemetria] Falha ao gravar {len(lote)} linhas na base: {e}")
         return 0
     finally:
         db.close()

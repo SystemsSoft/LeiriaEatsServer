@@ -43,6 +43,7 @@ from google.genai import types as gtypes
 from sqlalchemy.orm import Session
 
 from core.config import settings
+from services import custo_ia
 from services.gemini_sales_service import GeminiSalesAgent
 from services.hybrid_ai_service import HybridAIService
 from services.session_service import SessionManager, UserSession
@@ -506,6 +507,8 @@ class GeminiLiveBridge:
         estado_turno: Dict = {}
 
         async with client.aio.live.connect(model=LIVE_MODEL, config=config) as live_session:
+            # Cada ligação à Gemini (inclusive a reabertura numa troca de chave) conta à parte no custo.
+            sessao_custo = custo_ia.nova_sessao()
             # Numa troca de chave no meio da conversa (reconexão), retoma com o
             # histórico em vez de reabrir do zero — mesmo espírito do
             # buildPrimingMessage da Megan (GeminiLiveBridge.kt).
@@ -596,6 +599,9 @@ class GeminiLiveBridge:
                 nonlocal last_any_at
                 async for message in mensagens_da_gemini():
                     last_any_at = time.time()
+                    if getattr(message, "usage_metadata", None) is not None:
+                        custo_ia.registar(custo_ia.TEMPO_REAL, LIVE_MODEL, message.usage_metadata,
+                                          sessao=sessao_custo, saida_padrao="audio")
 
                     if message.tool_call:
                         respostas = await self._processar_tool_call(message.tool_call, estado_turno)

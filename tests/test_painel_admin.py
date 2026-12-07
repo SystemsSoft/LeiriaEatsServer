@@ -25,10 +25,10 @@ from sqlalchemy.pool import StaticPool
 from core import acesso, senhas, totp
 from core.database import Base, get_db
 from core.sql_models import (
-    AdminAuditoriaDB, AdminDB, DeliveryRouteDB, DriverDB, OrderDB, RouteStopDB, SubOrderDB, TelemetriaTurnoDB,
+    AdminAuditoriaDB, AdminDB, DeliveryRouteDB, DriverDB, IaUsoDB, OrderDB, RouteStopDB, SubOrderDB, TelemetriaTurnoDB,
 )
 from api.routes import admin_routes
-from services import painel_admin, telemetry
+from services import custo_ia, painel_admin, telemetry
 
 motor = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
 Base.metadata.create_all(bind=motor)
@@ -198,6 +198,98 @@ def teste_funil_de_um_so_restaurante():
     print("OK  - funil filtrado conta só os sub-pedidos do restaurante escolhido")
 
 
+def teste_resumo_filtrado_por_restaurante_em_todas_as_seccoes():
+    db = Sessao()
+    r = painel_admin.resumo(db, dias=7, restaurante_gid="r-tasca")
+    vazio = painel_admin.resumo(db, dias=7, restaurante_gid="r-lenta")
+    db.close()
+    d = r["dinheiro"]
+    # Tasca: o pedido pago conta com o valor do sub-pedido dela (27), não o total do pedido (30)
+    assert d["volume_pago"] == 27 and d["pedidos_pagos"] == 1 and d["taxas_servico"] is None
+    assert [x["sub_gid"] for x in d["repasses_restaurantes_pendentes"]] == ["s-pago"]
+    assert len(d["repasses_estafetas_pendentes"]) == 1  # a rota r1 passa pela Tasca
+    assert d["autorizacoes_presas"] == [] and d["pagamentos_esquecidos"] == []  # pedidos sem a Tasca
+    assert r["restaurante"]["gid"] == "r-tasca" and r["funil"]["restaurante"]["gid"] == "r-tasca"
+    vd = vazio["dinheiro"]
+    assert vd["volume_pago"] == 0 and vd["repasses_restaurantes_pendentes"] == [] and vd["repasses_estafetas_pendentes"] == []
+    print("OK  - filtro por restaurante aplica-se a dinheiro, pedidos e IA")
+
+
+# ── Restaurantes ────────────────────────────────────────────────────────────
+
+def _semear_restaurantes():
+    from core.sql_models import ProductDB, RestaurantDB, RestaurantHourDB
+    db = Sessao()
+    db.add(RestaurantDB(gid="r-tasca", name="Tasca", login="tasca", password=senhas.gerar_hash("tasca-senha"),
+                        status="ACTIVE", stripe_account_id="acct_1", stripe_onboarding_completed=True,
+                        latitude=39.7, longitude=-8.8, phone="244", image_url="x.jpg"))
+    # restaurante antigo: senha em texto simples, sem Stripe, sem coordenadas nem horário
+    db.add(RestaurantDB(gid="r-lenta", name="Lenta", login="lenta", password="segredo123", status="ACTIVE"))
+    db.commit()
+    tasca = db.query(RestaurantDB).filter(RestaurantDB.gid == "r-tasca").first()
+    for dia in range(7):
+        db.add(RestaurantHourDB(restaurant_id=tasca.id, day_of_week=dia, open_time="00:00", close_time="23:59"))
+    db.add(ProductDB(name="Bitoque", price=9.5, image_url="b.jpg", restaurant_id=tasca.id, is_available=True,
+                     transit_tolerance_minutes=20))
+    db.commit()
+    db.close()
+
+
+def teste_validacoes_dos_restaurantes():
+    from services import restaurantes_admin as ra
+    assert ra.formato_senha(senhas.gerar_hash("x")) == "seguro"
+    assert ra.formato_senha("a" * 64) == "sem_salt" and ra.formato_senha("abc") == "texto_simples"
+    assert ra.formato_senha("") == "vazia"
+    _semear_restaurantes()
+    db = Sessao()
+    lista = {l["gid"]: l for l in ra.listar(db)}
+    db.close()
+    lenta, tasca = lista["r-lenta"], lista["r-tasca"]
+    criticos = {v["chave"] for v in lenta["validacoes"] if v["nivel"] == "critico"}
+    assert {"senha", "stripe", "estado", "localizacao", "horario", "produtos"} <= criticos
+    assert lenta["senha"] == "texto_simples" and "password" not in lenta
+    assert tasca["problemas"]["critico"] == 0 and tasca["aberto_agora"] is True
+    assert list(lista)[0] == "r-lenta"  # os piores primeiro
+    print("OK  - validações apanham senha em texto simples, Stripe, estado, localização, horário e cardápio")
+
+
+def teste_acoes_nos_restaurantes_ficam_na_auditoria():
+    _criar_admin(login="cto4")
+    cab = {"Authorization": f"Bearer {_entrar(login='cto4').json()['token']}"}
+    assert cliente.get("/admin/api/restaurantes").status_code == 401
+    assert cliente.get("/admin/api/restaurantes", headers=cab).status_code == 200
+    det = cliente.get("/admin/api/restaurantes/r-tasca", headers=cab).json()
+    assert len(det["horario"]) == 7 and "password" not in det
+    # ativar sem Stripe é recusado; inativar é aceite
+    r = cliente.post("/admin/api/restaurantes/r-lenta/estado", json={"estado": "ACTIVE"}, headers=cab)
+    assert r.status_code == 409
+    r = cliente.post("/admin/api/restaurantes/r-lenta/estado", json={"estado": "INACTIVE"}, headers=cab)
+    assert r.status_code == 200 and r.json()["estado"] == "INACTIVE"
+    assert cliente.post("/admin/api/restaurantes/r-lenta/estado", json={"estado": "X"}, headers=cab).status_code == 409
+    # redefinir senha: devolve a nova uma vez, guarda com hash, termina o token antigo do restaurante
+    db = Sessao()
+    from core.sql_models import RestaurantDB
+    antes = db.query(RestaurantDB).filter(RestaurantDB.gid == "r-lenta").first()
+    token_antigo = acesso.emitir(acesso.RESTAURANTE, "r-lenta", acesso.versao_da_senha(antes.password))
+    db.close()
+    nova = cliente.post("/admin/api/restaurantes/r-lenta/redefinir-senha", headers=cab).json()["senha_temporaria"]
+    db = Sessao()
+    depois = db.query(RestaurantDB).filter(RestaurantDB.gid == "r-lenta").first()
+    assert senhas.verificar(nova, depois.password) and depois.password.startswith("pbkdf2_sha256$")
+    try:
+        acesso.exigir_restaurante(depois, f"Bearer {token_antigo}", "teste")
+        assert False, "token antigo devia deixar de valer"
+    except Exception as e:
+        assert getattr(e, "status_code", None) == 401
+    acoes = [(a.acao, a.alvo, a.detalhe) for a in db.query(AdminAuditoriaDB).filter(AdminAuditoriaDB.admin_login == "cto4").all()]
+    db.close()
+    assert ("restaurante_estado", "r-lenta", '{"de": "ACTIVE", "para": "INACTIVE"}') in acoes
+    assert any(a == "restaurante_senha_redefinida" and alvo == "r-lenta" and not det_ for a, alvo, det_ in acoes)
+    assert all(nova not in (d or "") for _, _, d in acoes)  # a senha nunca vai para o registo
+    assert cliente.get("/admin/api/restaurantes/nao-existe", headers=cab).status_code == 404
+    print("OK  - estado e senha mudados pelo painel, com regras, auditoria e sessões terminadas")
+
+
 # ── Telemetria gravada na base ──────────────────────────────────────────────
 
 def teste_telemetria_vai_para_a_base_e_aparece_no_resumo():
@@ -220,14 +312,61 @@ def teste_telemetria_vai_para_a_base_e_aparece_no_resumo():
     print("OK  - turnos da IA gravados na base e agregados no painel")
 
 
+def teste_custo_da_ia_por_canal():
+    from types import SimpleNamespace as N
+    telemetry._garantir_thread = lambda: None
+    db = Sessao()
+    db.query(IaUsoDB).delete()
+    db.commit()
+    texto, audio = N(modality="TEXT"), N(modality="AUDIO")
+    # Texto: alias "-latest" com model_version real; 1000 de entrada + 200 de saída + 100 de raciocínio.
+    custo_ia.registar_resposta(custo_ia.TEXTO, "gemini-flash-lite-latest", N(
+        model_version="gemini-3.5-flash-lite-001",
+        usage_metadata=N(prompt_token_count=1000, candidates_token_count=200, thoughts_token_count=100)))
+    # Voz (TTS): saída em áudio.
+    custo_ia.registar_resposta(custo_ia.VOZ, "models/gemini-3.1-flash-tts-preview", N(
+        model_version=None, usage_metadata=N(prompt_token_count=50, candidates_token_count=1000)),
+        saida_padrao="audio")
+    # Tempo real, ligação A: contagens por turno (não crescem sempre) -> somam-se.
+    for e, s_ in [(100, 50), (40, 20), (90, 10)]:
+        custo_ia.registar(custo_ia.TEMPO_REAL, "models/gemini-3.1-flash-live-preview", N(
+            prompt_token_count=e, prompt_tokens_details=[N(modality="AUDIO", token_count=e)],
+            response_token_count=s_, response_tokens_details=[N(modality="AUDIO", token_count=s_)]),
+            sessao="A", saida_padrao="audio")
+    # Ligação B: contagens que só crescem -> acumulado da ligação, conta só a última.
+    for e in (100, 200, 300):
+        custo_ia.registar(custo_ia.TEMPO_REAL, "models/gemini-3.1-flash-live-preview",
+                          N(prompt_token_count=e, response_token_count=e), sessao="B", saida_padrao="audio")
+    custo_ia.registar(custo_ia.TEXTO, "modelo-desconhecido", N(prompt_token_count=10, candidates_token_count=1))
+    custo_ia.registar_embeddings("gemini-embedding-001", ["x" * 4000])
+    assert telemetry.gravar_pendentes(Sessao) == 10
+    c = painel_admin.resumo(db, dias=1)["ia"]["custo"]
+    db.close()
+    t = c["total"]
+    assert t["por_canal"]["texto"]["custo_usd"] == round((1000 * 0.30 + 300 * 2.50) / 1e6, 4)
+    assert t["por_canal"]["voz"]["custo_usd"] == round((50 * 1.00 + 1000 * 20.00) / 1e6, 4)
+    live = (230 * 3.00 + 80 * 12.00) / 1e6 + (300 * 0.75 + 300 * 12.00) / 1e6  # B sem detalhe: entrada texto
+    assert t["por_canal"]["tempo_real"]["custo_usd"] == round(live, 4)
+    assert t["por_canal"]["tempo_real"]["chamadas"] == 4 and t["ligacoes_tempo_real"] == 2
+    assert t["por_canal"]["pesquisa"]["custo_usd"] == round(1000 * 0.15 / 1e6, 4)
+    assert t["modelos_sem_preco"] == ["modelo-desconhecido"]
+    assert c["periodo"]["total_usd"] == t["total_usd"] and c["medido_desde"]
+    assert sum(d["valor"] for d in c["periodo"]["por_dia"]) > 0
+    # Preço por data: a mudança de 2027 entra sozinha.
+    from datetime import date
+    assert custo_ia.preco("gemini-3.8-flash", date(2027, 1, 1))["saida_texto"] == 7.50
+    assert custo_ia.preco("gemini-3.8-flash", date(2026, 12, 31))["saida_texto"] == 3.75
+    print("OK  - custo da IA por canal (texto, voz, tempo real, pesquisa)")
+
+
 def teste_rota_resumo_com_sessao():
     _criar_admin(login="cto3")
     tk = _entrar(login="cto3").json()["token"]
     r = cliente.get("/admin/api/resumo?dias=30", headers={"Authorization": f"Bearer {tk}"})
     assert r.status_code == 200 and set(r.json()) >= {"dinheiro", "funil", "ia"}
-    f = cliente.get("/admin/api/funil?dias=30&restaurante=r-lenta", headers={"Authorization": f"Bearer {tk}"})
-    assert f.status_code == 200 and f.json()["sub_pedidos"]["expirados_sem_resposta"] == 1
-    assert cliente.get("/admin/api/funil?restaurante=r-lenta").status_code == 401
+    f = cliente.get("/admin/api/resumo?dias=30&restaurante=r-lenta", headers={"Authorization": f"Bearer {tk}"})
+    assert f.status_code == 200 and f.json()["funil"]["sub_pedidos"]["expirados_sem_resposta"] == 1
+    assert cliente.get("/admin/api/resumo?restaurante=r-lenta").status_code == 401
     a = cliente.get("/admin/api/auditoria", headers={"Authorization": f"Bearer {tk}"}).json()["eventos"]
     assert a and a[0]["acao"] == "login_ok"
     print("OK  - /admin/api/resumo e /auditoria respondem com sessão válida")
@@ -242,6 +381,10 @@ if __name__ == "__main__":
     teste_mudar_2fa_invalida_sessoes()
     teste_resumo_encontra_os_problemas_de_dinheiro_e_funil()
     teste_funil_de_um_so_restaurante()
+    teste_resumo_filtrado_por_restaurante_em_todas_as_seccoes()
+    teste_validacoes_dos_restaurantes()
+    teste_acoes_nos_restaurantes_ficam_na_auditoria()
     teste_telemetria_vai_para_a_base_e_aparece_no_resumo()
+    teste_custo_da_ia_por_canal()
     teste_rota_resumo_com_sessao()
     print("\nTodos os testes do painel passaram.")

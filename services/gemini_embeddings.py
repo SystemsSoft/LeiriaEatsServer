@@ -17,6 +17,7 @@ import torch
 from google import genai
 from google.genai import types
 
+from services import custo_ia
 from services.cache_vetores import CacheVetores
 from services.e5_remoto import E5Indisponivel
 
@@ -56,6 +57,7 @@ class GeminiEmbeddings:
         try:
             resposta = self.cliente.models.embed_content(
                 model=MODELO, contents=textos, config=types.EmbedContentConfig(task_type=tipo))
+            custo_ia.registar_embeddings(MODELO, textos)
             return [np.asarray(e.values, dtype=np.float32) for e in resposta.embeddings]
         except Exception as e:  # noqa: BLE001 — qualquer falha da API cai no plano B léxico
             raise E5Indisponivel(f"Gemini: {e}") from e

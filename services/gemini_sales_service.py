@@ -12,6 +12,7 @@ import time
 from datetime import datetime
 from core.config import settings
 from services.idioma import codigo_voz_para_texto
+from services import custo_ia
 
 
 class GeminiCache:
@@ -228,10 +229,14 @@ class GeminiSalesAgent:
                         http_options=types.HttpOptions(timeout=cls._REQUEST_TIMEOUT_MS),
                     )
                 )
+                ultimo = None
                 for chunk in stream:
+                    if getattr(chunk, "usage_metadata", None) is not None:
+                        ultimo = chunk  # a contagem final vem no último trecho
                     if parar.is_set():
                         return
                     fila.put(("chunk", chunk.text))
+                custo_ia.registar_resposta(custo_ia.TEXTO, modelo, ultimo)
                 fila.put(("fim", FIM))
             except Exception as e:  # noqa: BLE001 — repassado ao chamador, que classifica o erro
                 fila.put(("erro", e))
@@ -739,6 +744,7 @@ REGRAS OBRIGATÓRIAS:
                             http_options=types.HttpOptions(timeout=cls._REQUEST_TIMEOUT_MS),
                         )
                     )
+                    custo_ia.registar_resposta(custo_ia.TEXTO, modelo, response)
                     # Registrar uso e sair do loop se sucesso
                     cls._usage_monitor.record_request()
                     ai_response = cls._clean_response(response.text)
@@ -830,6 +836,7 @@ REGRAS OBRIGATÓRIAS:
             for key_index, client in enumerate(cls._clients):
                 try:
                     response = client.models.generate_content(model=modelo, contents=contents, config=config)
+                    custo_ia.registar_resposta(custo_ia.TEXTO, modelo, response)
                     cls._usage_monitor.record_request()
                     context["modelo_usado"] = modelo
 
@@ -854,6 +861,7 @@ REGRAS OBRIGATÓRIAS:
                             )
                         contents.append(types.Content(role="user", parts=partes_resposta))
                         response = client.models.generate_content(model=modelo, contents=contents, config=config)
+                        custo_ia.registar_resposta(custo_ia.TEXTO, modelo, response)
                         cls._usage_monitor.record_request()
                     
                     break # Sucesso total com este cliente
@@ -1170,6 +1178,7 @@ mensagem do cliente (ex.: [[IDIOMA:pt]], [[IDIOMA:en]], [[IDIOMA:de]]) — o cli
         for key_index, client in enumerate(cls._clients):
             try:
                 response = client.models.generate_content(model=cls.TTS_MODEL, contents=text, config=config)
+                custo_ia.registar_resposta(custo_ia.VOZ, cls.TTS_MODEL, response, saida_padrao="audio")
                 parts = response.candidates[0].content.parts
                 for part in parts:
                     if part.inline_data and part.inline_data.data:

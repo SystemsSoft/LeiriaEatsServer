@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from core import acesso, senhas, totp
 from core.database import get_db
 from core.sql_models import AdminAuditoriaDB, AdminDB
-from services import painel_admin
+from services import painel_admin, restaurantes_admin
 
 router = APIRouter(prefix="/admin/api", tags=["admin"])
 
@@ -27,6 +27,10 @@ MAX_FALHAS = 5
 MINUTOS_BLOQUEIO = 15
 # Corre o PBKDF2 mesmo quando o login não existe: a resposta demora o mesmo e não revela que contas há.
 _HASH_FICTICIO = senhas.gerar_hash("conta-que-nao-existe")
+
+
+class NovoEstado(BaseModel):
+    estado: str
 
 
 class LoginAdmin(BaseModel):
@@ -113,20 +117,63 @@ def eu(admin: AdminDB = Depends(exigir_admin)):
 
 
 @router.get("/resumo")
-def resumo(dias: int = Query(7, ge=1, le=90), admin: AdminDB = Depends(exigir_admin),
-           db: Session = Depends(get_db)):
-    return painel_admin.resumo(db, dias=dias)
-
-
-@router.get("/funil")
-def funil(dias: int = Query(7, ge=1, le=90), restaurante: Optional[str] = Query(None, max_length=255),
-          admin: AdminDB = Depends(exigir_admin), db: Session = Depends(get_db)):
-    """Só a secção de pedidos, opcionalmente de um restaurante (gid): o seletor da página muda isto
-    sem recalcular dinheiro e IA."""
-    desde, agora = painel_admin.periodo(dias)
-    return painel_admin.funil(db, desde, agora, restaurante_gid=(restaurante or "").strip() or None)
+def resumo(dias: int = Query(7, ge=1, le=90), restaurante: Optional[str] = Query(None, max_length=255),
+           admin: AdminDB = Depends(exigir_admin), db: Session = Depends(get_db)):
+    """Painel do período; `restaurante` (gid) filtra dinheiro, pedidos e IA por esse restaurante."""
+    return painel_admin.resumo(db, dias=dias, restaurante_gid=(restaurante or "").strip() or None)
 
 
 @router.get("/auditoria")
 def auditoria(admin: AdminDB = Depends(exigir_admin), db: Session = Depends(get_db)):
     return {"eventos": painel_admin.auditoria_recente(db)}
+
+
+# ── Restaurantes ─────────────────────────────────────────────────────────────
+
+def _restaurante(db: Session, gid: str):
+    r = restaurantes_admin.obter(db, gid)
+    if r is None:
+        raise HTTPException(status_code=404, detail="Restaurante não encontrado.")
+    return r
+
+
+@router.get("/restaurantes")
+def restaurantes(admin: AdminDB = Depends(exigir_admin), db: Session = Depends(get_db)):
+    return {"restaurantes": restaurantes_admin.listar(db)}
+
+
+@router.get("/restaurantes/{gid}")
+def restaurante(gid: str, admin: AdminDB = Depends(exigir_admin), db: Session = Depends(get_db)):
+    return restaurantes_admin.detalhe(db, _restaurante(db, gid))
+
+
+@router.get("/restaurantes/{gid}/stripe")
+def restaurante_stripe(gid: str, request: Request, admin: AdminDB = Depends(exigir_admin),
+                       db: Session = Depends(get_db)):
+    r = _restaurante(db, gid)
+    resultado = restaurantes_admin.consultar_stripe(r)
+    registar(db, "restaurante_stripe_consultado", admin.login, _ip(request), alvo=gid,
+             detalhe={"diverge": resultado.get("diverge"), "erro": resultado.get("erro")})
+    return resultado
+
+
+@router.post("/restaurantes/{gid}/estado")
+def restaurante_estado(gid: str, dados: NovoEstado, request: Request, admin: AdminDB = Depends(exigir_admin),
+                       db: Session = Depends(get_db)):
+    r = _restaurante(db, gid)
+    try:
+        antigo = restaurantes_admin.mudar_estado(db, r, dados.estado)
+    except restaurantes_admin.AcaoRecusada as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    registar(db, "restaurante_estado", admin.login, _ip(request), alvo=gid,
+             detalhe={"de": antigo, "para": r.status})
+    return restaurantes_admin.detalhe(db, r)
+
+
+@router.post("/restaurantes/{gid}/redefinir-senha")
+def restaurante_redefinir_senha(gid: str, request: Request, admin: AdminDB = Depends(exigir_admin),
+                                db: Session = Depends(get_db)):
+    r = _restaurante(db, gid)
+    nova = restaurantes_admin.redefinir_senha(db, r)
+    registar(db, "restaurante_senha_redefinida", admin.login, _ip(request), alvo=gid)  # nunca a senha
+    return {"senha_temporaria": nova, "login": r.login}

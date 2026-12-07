@@ -21,8 +21,9 @@ from sqlalchemy.orm import Session
 
 from core.status_pedido import _EM_ENTREGA
 from core.sql_models import (
-    AdminAuditoriaDB, DeliveryRouteDB, DriverDB, OrderDB, RestaurantDB, SubOrderDB, TelemetriaTurnoDB,
+    AdminAuditoriaDB, DeliveryRouteDB, DriverDB, IaUsoDB, OrderDB, RestaurantDB, SubOrderDB, TelemetriaTurnoDB,
 )
+from services import custo_ia
 
 # Mesmo prazo de services/payment_reconciliation_service.py (MAX_ORDER_AGE_MINUTES): depois dele o
 # worker deixa de olhar para um pedido em PENDING_PAYMENT — fica preso sem ninguém ver.
@@ -78,33 +79,51 @@ def _pedido_curto(o: OrderDB) -> Dict:
 
 # ── Dinheiro ─────────────────────────────────────────────────────────────────
 
-def dinheiro(db: Session, desde: datetime, agora: datetime) -> Dict:
-    pedidos = db.query(OrderDB).filter(OrderDB.created_at >= desde).all()
+def dinheiro(db: Session, desde: datetime, agora: datetime, restaurante_gid: Optional[str] = None) -> Dict:
+    """Com `restaurante_gid`, só pedidos que têm um sub-pedido desse restaurante, e os valores passam a
+    ser os dos sub-pedidos dele (num pedido com 2 restaurantes, a parte do outro não conta). A taxa de
+    serviço é do pedido inteiro e não se divide por restaurante: fica None."""
+    dele: Dict[str, List[SubOrderDB]] = defaultdict(list)
+    if restaurante_gid:
+        for s in db.query(SubOrderDB).filter(SubOrderDB.restaurant_gid == restaurante_gid).all():
+            dele[s.master_order_gid].append(s)
+
+    def incluir(o: OrderDB) -> bool:
+        return not restaurante_gid or o.gid in dele
+
+    def valor(o: OrderDB, do_pedido: Optional[float]) -> float:
+        if restaurante_gid:
+            return sum(s.total or 0.0 for s in dele.get(o.gid, []))
+        return do_pedido or 0.0
+
+    pedidos = [o for o in db.query(OrderDB).filter(OrderDB.created_at >= desde).all() if incluir(o)]
     pagos = [o for o in pedidos if o.payment_status == "CAPTURED"
              or (o.payment_flow != "MANUAL_CAPTURE" and o.status not in ("PENDING_PAYMENT", "Cancelado", None)
                  and o.payment_status in (None, "CAPTURED"))]
-    volume = sum((o.captured_amount if o.captured_amount is not None else o.total) or 0.0 for o in pagos)
+    volume = sum(valor(o, o.captured_amount if o.captured_amount is not None else o.total) for o in pagos)
 
     # 1) Autorizações (MANUAL_CAPTURE) ainda por resolver; "presas" = prazo de segurança já passou.
-    autorizados = db.query(OrderDB).filter(
-        OrderDB.payment_flow == "MANUAL_CAPTURE", OrderDB.payment_status == "AUTHORIZED").all()
+    autorizados = [o for o in db.query(OrderDB).filter(
+        OrderDB.payment_flow == "MANUAL_CAPTURE", OrderDB.payment_status == "AUTHORIZED").all() if incluir(o)]
     presas = [o for o in autorizados if o.authorization_expires_at and _utc(o.authorization_expires_at) <= agora]
 
     # 2) Pedidos à espera de pagamento há mais tempo do que o worker de reconciliação olha.
     limite_reconc = agora - timedelta(minutes=MINUTOS_RECONCILIACAO)
-    esquecidos = db.query(OrderDB).filter(
+    esquecidos = [o for o in db.query(OrderDB).filter(
         OrderDB.status == "PENDING_PAYMENT", OrderDB.payment_intent_id.isnot(None),
         OrderDB.created_at < limite_reconc, OrderDB.created_at >= agora - timedelta(days=30),
-    ).order_by(OrderDB.created_at.desc()).all()
+    ).order_by(OrderDB.created_at.desc()).all() if incluir(o)]
 
     # 3) Repasses a restaurantes: capturado, sub-pedido aceite, sem transfer. O worker só tenta 24 h.
-    capturados = db.query(OrderDB).filter(
+    capturados = [o for o in db.query(OrderDB).filter(
         OrderDB.payment_flow == "MANUAL_CAPTURE", OrderDB.payment_status == "CAPTURED",
         OrderDB.created_at >= agora - timedelta(days=30),
-    ).all()
+    ).all() if incluir(o)]
     repasses_rest = []
     for o in capturados:
         for s in o.sub_orders:
+            if restaurante_gid and s.restaurant_gid != restaurante_gid:
+                continue
             if s.accepted_at is not None and not s.stripe_transfer_id:
                 repasses_rest.append({
                     "pedido_id": o.id, "sub_gid": s.gid, "restaurante": s.restaurant_name,
@@ -115,6 +134,9 @@ def dinheiro(db: Session, desde: datetime, agora: datetime) -> Dict:
     # 4) Repasses a estafetas: rota concluída com sub-pedidos entregues sem transfer.
     rotas = db.query(DeliveryRouteDB).filter(
         DeliveryRouteDB.status == "COMPLETED", DeliveryRouteDB.completed_at >= agora - timedelta(days=30)).all()
+    if restaurante_gid:
+        rotas = [r for r in rotas if any(st.sub_order is not None and st.sub_order.restaurant_gid == restaurante_gid
+                                         for st in r.stops)]
     estafetas = {d.gid: d for d in db.query(DriverDB).filter(
         DriverDB.gid.in_({r.driver_gid for r in rotas if r.driver_gid})).all()} if rotas else {}
     repasses_est = []
@@ -138,23 +160,37 @@ def dinheiro(db: Session, desde: datetime, agora: datetime) -> Dict:
 
     # 5) Estornos e repasses revertidos no período.
     estornados = [o for o in pedidos if o.payment_status == "REFUNDED"]
-    revertidos = db.query(SubOrderDB).join(OrderDB, OrderDB.gid == SubOrderDB.master_order_gid).filter(
-        OrderDB.created_at >= desde, SubOrderDB.stripe_transfer_reversed > 0).all()
+    q_revertidos = db.query(SubOrderDB).join(OrderDB, OrderDB.gid == SubOrderDB.master_order_gid).filter(
+        OrderDB.created_at >= desde, SubOrderDB.stripe_transfer_reversed > 0)
+    if restaurante_gid:
+        q_revertidos = q_revertidos.filter(SubOrderDB.restaurant_gid == restaurante_gid)
+    revertidos = q_revertidos.all()
+
+    if restaurante_gid:
+        taxas_entrega = sum(s.delivery_fee or 0.0 for o in pagos for s in dele.get(o.gid, []))
+    else:
+        taxas_entrega = sum(o.total_delivery_fee or 0.0 for o in pagos)
+
+    def resumo_pedido(o: OrderDB) -> Dict:
+        linha = _pedido_curto(o)
+        if restaurante_gid:
+            linha["total"] = round(valor(o, None), 2)
+        return linha
 
     return {
         "volume_pago": round(volume, 2),
         "pedidos_pagos": len(pagos),
         "ticket_medio": round(volume / len(pagos), 2) if pagos else None,
-        "taxas_servico": round(sum(o.total_service_fee or 0.0 for o in pagos), 2),
-        "taxas_entrega": round(sum(o.total_delivery_fee or 0.0 for o in pagos), 2),
+        "taxas_servico": None if restaurante_gid else round(sum(o.total_service_fee or 0.0 for o in pagos), 2),
+        "taxas_entrega": round(taxas_entrega, 2),
         "autorizacoes_abertas": {"quantidade": len(autorizados),
-                                 "valor": round(sum(o.authorized_amount or o.total or 0.0 for o in autorizados), 2)},
-        "autorizacoes_presas": [_pedido_curto(o) for o in presas[:_LIMITE_LISTA]],
-        "pagamentos_esquecidos": [_pedido_curto(o) for o in esquecidos[:_LIMITE_LISTA]],
+                                 "valor": round(sum(valor(o, o.authorized_amount or o.total) for o in autorizados), 2)},
+        "autorizacoes_presas": [resumo_pedido(o) for o in presas[:_LIMITE_LISTA]],
+        "pagamentos_esquecidos": [resumo_pedido(o) for o in esquecidos[:_LIMITE_LISTA]],
         "repasses_restaurantes_pendentes": repasses_rest[:_LIMITE_LISTA],
         "repasses_estafetas_pendentes": repasses_est[:_LIMITE_LISTA],
         "estornos": {"quantidade": len(estornados),
-                     "valor": round(sum(o.captured_amount or o.total or 0.0 for o in estornados), 2)},
+                     "valor": round(sum(valor(o, o.captured_amount or o.total) for o in estornados), 2)},
         "repasses_revertidos": {"quantidade": len(revertidos),
                                 "valor": round(sum(s.stripe_transfer_reversed or 0.0 for s in revertidos), 2)},
     }
@@ -275,8 +311,13 @@ def periodo(dias: int, agora: Optional[datetime] = None):
 
 # ── IA ───────────────────────────────────────────────────────────────────────
 
-def ia(db: Session, desde: datetime, agora: datetime) -> Dict:
-    turnos = db.query(TelemetriaTurnoDB).filter(TelemetriaTurnoDB.criado_em >= desde).all()
+def ia(db: Session, desde: datetime, agora: datetime, restaurante_gid: Optional[str] = None) -> Dict:
+    """Com `restaurante_gid`, só os turnos de conversas dentro desse restaurante. As conversas gerais
+    (sem restaurante, ex.: "o que há para jantar?") ficam de fora do filtro."""
+    q = db.query(TelemetriaTurnoDB).filter(TelemetriaTurnoDB.criado_em >= desde)
+    if restaurante_gid:
+        q = q.filter(TelemetriaTurnoDB.restaurant_gid == restaurante_gid)
+    turnos = q.all()
     n = len(turnos)
     com_promessa = [t for t in turnos if t.promessa_de_acao]
     fallbacks = Counter(t.motivo_fallback for t in turnos if t.motivo_fallback)
@@ -313,20 +354,41 @@ def ia(db: Session, desde: datetime, agora: datetime) -> Dict:
         "por_modelo": dict(Counter(t.modelo or "?" for t in turnos)),
         "tokens_prompt_medio": round(sum(t.tokens_prompt_estimado or 0 for t in turnos) / n) if n else None,
         "restaurantes_com_problemas": problemas,
+        "custo": custo(db, desde, agora),
+    }
+
+
+def custo(db: Session, desde: datetime, agora: datetime) -> Dict:
+    """Custo do Gemini no período e desde que começou a ser medido. Não segue o filtro de restaurante:
+    a pesquisa e as conversas gerais não pertencem a nenhum."""
+    todas = db.query(IaUsoDB).filter(IaUsoDB.criado_em <= agora).all()
+    if not todas:
+        return {"medido_desde": None, "periodo": custo_ia.resumir([]), "total": custo_ia.resumir([])}
+    periodo_ = [l for l in todas if _utc(l.criado_em) >= desde]
+    p = custo_ia.resumir(periodo_)
+    p["por_dia"] = [{"dia": d, "valor": p["por_dia"].get(d, 0.0)} for d in _dias(desde, agora)]
+    return {
+        "medido_desde": _iso(min(l.criado_em for l in todas)),
+        "periodo": p,
+        "total": custo_ia.resumir(todas),
     }
 
 
 # ── Painel completo ──────────────────────────────────────────────────────────
 
-def resumo(db: Session, dias: int = 7, agora: Optional[datetime] = None) -> Dict:
+def resumo(db: Session, dias: int = 7, agora: Optional[datetime] = None,
+           restaurante_gid: Optional[str] = None) -> Dict:
+    """Painel inteiro do período; com `restaurante_gid`, as três secções só desse restaurante."""
     desde, agora = periodo(dias, agora)
+    f = funil(db, desde, agora, restaurante_gid=restaurante_gid)
     return {
         "gerado_em": agora.isoformat(),
         "desde": desde.isoformat(),
         "dias": dias,
-        "dinheiro": dinheiro(db, desde, agora),
-        "funil": funil(db, desde, agora),
-        "ia": ia(db, desde, agora),
+        "restaurante": f["restaurante"],
+        "dinheiro": dinheiro(db, desde, agora, restaurante_gid=restaurante_gid),
+        "funil": f,
+        "ia": ia(db, desde, agora, restaurante_gid=restaurante_gid),
     }
 
 
