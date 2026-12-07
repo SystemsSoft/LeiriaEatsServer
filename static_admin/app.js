@@ -4,6 +4,7 @@
 
 const CHAVE_TOKEN = "koma_admin_token";
 let dias = 7;
+let restaurante = "";  // gid escolhido no filtro da secção Pedidos ("" = todos)
 
 const $ = (id) => document.getElementById(id);
 const eur = new Intl.NumberFormat("pt-PT", { style: "currency", currency: "EUR" });
@@ -79,15 +80,48 @@ $("recarregar").addEventListener("click", () => carregar());
 async function carregar() {
   $("estado").textContent = "A carregar…";
   try {
-    const [r, a] = await Promise.all([api("/resumo?dias=" + dias), api("/auditoria")]);
+    const [r, a, f] = await Promise.all([
+      api("/resumo?dias=" + dias), api("/auditoria"),
+      restaurante ? api(urlFunil()) : Promise.resolve(null),
+    ]);
     desenharDinheiro(r.dinheiro);
-    desenharFunil(r.funil);
+    desenharFunil(f || r.funil);
     desenharIA(r.ia);
     desenharAuditoria(a.eventos);
     $("estado").textContent = "Atualizado " + data(r.gerado_em) + " · desde " + data(r.desde);
   } catch (err) {
     $("estado").textContent = "Falhou: " + err.message;
   }
+}
+
+// ── Filtro por restaurante ─────────────────────────────────────────────────
+function urlFunil() {
+  return "/funil?dias=" + dias + (restaurante ? "&restaurante=" + encodeURIComponent(restaurante) : "");
+}
+
+async function escolherRestaurante(gid) {
+  restaurante = gid || "";
+  $("filtro-restaurante").value = restaurante;
+  $("estado").textContent = "A carregar…";
+  try {
+    desenharFunil(await api(urlFunil()));
+    $("estado").textContent = "";
+    $("t-funil").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (err) {
+    $("estado").textContent = "Falhou: " + err.message;
+  }
+}
+$("filtro-restaurante").addEventListener("change", (e) => escolherRestaurante(e.target.value));
+
+// Opções = restaurantes com pedidos no período; o escolhido fica mesmo que não tenha nenhum.
+function preencherFiltro(f) {
+  const sel = $("filtro-restaurante");
+  const opcoes = f.por_restaurante.filter((l) => l.gid).map((l) => ({ gid: l.gid, nome: l.restaurante }));
+  if (f.restaurante && !opcoes.some((o) => o.gid === f.restaurante.gid)) opcoes.push({ gid: f.restaurante.gid, nome: f.restaurante.nome });
+  opcoes.sort((a, b) => a.nome.localeCompare(b.nome, "pt"));
+  limpar(sel).append(el("option", { value: "", text: "Todos" }),
+    ...opcoes.map((o) => el("option", { value: o.gid, text: o.nome })));
+  sel.value = restaurante;
 }
 
 // ── Peças ───────────────────────────────────────────────────────────────────
@@ -101,11 +135,13 @@ function kpi(rotulo, valor, nota) {
 
 function selo(nivel, texto) { return el("span", { class: "selo " + nivel, text: texto }); }
 
-function tabela(colunas, linhas) {
+function tabela(colunas, linhas, opcoes = {}) {
   if (!linhas.length) return el("p", { class: "vazio", text: "Nada a mostrar." });
   const cab = el("tr", {}, colunas.map((c) => el("th", { class: c.num ? "num" : "", text: c.titulo })));
-  const corpo = linhas.map((l) => el("tr", {}, colunas.map((c) =>
-    el("td", { class: c.num ? "num" : "", text: c.fmt ? c.fmt(l[c.campo], l) : (l[c.campo] ?? "—") }))));
+  const corpo = linhas.map((l) => el("tr", { class: opcoes.linhaClasse ? opcoes.linhaClasse(l) : "" }, colunas.map((c) => {
+    const v = c.fmt ? c.fmt(l[c.campo], l) : l[c.campo];
+    return el("td", { class: c.num ? "num" : "" }, v instanceof Node ? v : String(v ?? "—"));
+  })));
   return el("div", { class: "tabela-wrap" }, el("table", {}, [el("thead", {}, cab), el("tbody", {}, corpo)]));
 }
 
@@ -209,11 +245,15 @@ function desenharDinheiro(d) {
 }
 
 function desenharFunil(f) {
+  preencherFiltro(f);
+  const so = !!f.restaurante;
+  $("funil-titulo").textContent = so ? "Funil · " + f.restaurante.nome : "Funil";
   limpar($("funil-kpis")).append(
-    kpi("Pedidos", int.format(f.etapas[0].valor), int.format(f.cancelados) + " cancelados"),
+    kpi(so ? "Pedidos recebidos" : "Pedidos", int.format(f.etapas[0].valor), int.format(f.cancelados) + " cancelados"),
+    kpi("Vendas aceites", eur.format(f.vendas), so ? "sub-pedidos aceites por este restaurante" : "soma dos sub-pedidos aceites"),
     kpi("Até o restaurante aceitar", min(f.minutos_ate_aceite.p50), "p90: " + min(f.minutos_ate_aceite.p90)),
     kpi("Até à entrega", min(f.minutos_ate_entrega.p50), "p90: " + min(f.minutos_ate_entrega.p90)),
-    kpi("Sub-pedidos expirados", int.format(f.sub_pedidos.expirados_sem_resposta),
+    kpi("Expirados sem resposta", int.format(f.sub_pedidos.expirados_sem_resposta),
       "de " + int.format(f.sub_pedidos.total) + " · recusados: " + int.format(f.sub_pedidos.recusados)),
     kpi("Rotas expiradas", pct(f.rotas.taxa_expiradas), int.format(f.rotas.total) + " rotas oferecidas"),
   );
@@ -226,16 +266,31 @@ function desenharFunil(f) {
     ]);
   }));
   barrasPorDia($("funil-dia"), f.por_dia, "pedidos");
+
+  const nomeClicavel = (nome, l) => {
+    if (!l.gid) return nome;
+    const b = el("button", { class: "ligacao", type: "button", text: nome, title: "Ver só este restaurante" });
+    b.addEventListener("click", () => escolherRestaurante(l.gid === restaurante ? "" : l.gid));
+    return b;
+  };
+  const cabecaTabela = el("div", { class: "cabeca-alerta" }, [
+    el("h3", { text: "Por restaurante" }),
+    so ? (() => { const b = el("button", { class: "secundario", type: "button", text: "Ver todos" });
+      b.addEventListener("click", () => escolherRestaurante("")); return b; })() : null,
+  ]);
   limpar($("funil-tabelas")).append(
-    el("div", { class: "cartao" }, [el("h3", { text: "Restaurantes que deixam pedidos expirar ou recusam" }), tabela([
-      { titulo: "Restaurante", campo: "restaurante" },
+    el("div", { class: "cartao" }, [cabecaTabela, tabela([
+      { titulo: "Restaurante", campo: "restaurante", fmt: nomeClicavel },
       { titulo: "Recebidos", campo: "recebidos", num: true },
+      { titulo: "Aceites", campo: "aceites", num: true },
+      { titulo: "Entregues", campo: "entregues", num: true },
       { titulo: "Expirados", campo: "expirados", num: true },
       { titulo: "Recusados", campo: "recusados", num: true },
-      { titulo: "Taxa expiração", campo: "taxa_expiracao", num: true, fmt: pct },
-    ], f.restaurantes_com_falhas)]),
-    el("div", { class: "cartao" }, [el("h3", { text: "Pedidos por estado" }), tabela([
-      { titulo: "Estado", campo: "estado" }, { titulo: "Pedidos", campo: "n", num: true },
+      { titulo: "Aceite p50", campo: "minutos_aceite_p50", num: true, fmt: min },
+      { titulo: "Vendas", campo: "vendas", num: true, fmt: (v) => eur.format(v) },
+    ], f.por_restaurante, { linhaClasse: (l) => (l.gid && l.gid === restaurante ? "escolhido" : "") })]),
+    el("div", { class: "cartao" }, [el("h3", { text: so ? "Sub-pedidos por estado" : "Pedidos por estado" }), tabela([
+      { titulo: "Estado", campo: "estado" }, { titulo: so ? "Sub-pedidos" : "Pedidos", campo: "n", num: true },
     ], Object.entries(f.por_estado).sort((a, b) => b[1] - a[1]).map(([estado, n]) => ({ estado, n })))]),
   );
 }

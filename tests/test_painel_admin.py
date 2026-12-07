@@ -150,12 +150,12 @@ def _semear():
     db.add(OrderDB(gid="o-pago", status="Entregue", total=30, captured_amount=30, payment_intent_id="pi_y",
                    payment_flow="MANUAL_CAPTURE", payment_status="CAPTURED", total_service_fee=1.5,
                    total_delivery_fee=3, created_at=agora - timedelta(hours=1)))
-    db.add(SubOrderDB(gid="s-pago", master_order_gid="o-pago", restaurant_name="Tasca", status="Entregue",
+    db.add(SubOrderDB(gid="s-pago", master_order_gid="o-pago", restaurant_gid="r-tasca", restaurant_name="Tasca", status="Entregue",
                       total=27, accepted_at=agora - timedelta(minutes=50)))
     # 4) sub-pedido expirado sem resposta
     db.add(OrderDB(gid="o-exp", status="Cancelado", total=12, payment_flow="MANUAL_CAPTURE",
                    payment_status="CANCELED", created_at=agora - timedelta(hours=1)))
-    db.add(SubOrderDB(gid="s-exp", master_order_gid="o-exp", restaurant_name="Lenta", status="Cancelado", total=12,
+    db.add(SubOrderDB(gid="s-exp", master_order_gid="o-exp", restaurant_gid="r-lenta", restaurant_name="Lenta", status="Cancelado", total=12,
                       declined_at=agora, decline_reason="Sem resposta do restaurante em 15 minutos (recusa automática)"))
     db.add(DriverDB(gid="d1", login="d1", password="x", name="Rui", stripe_account_id=None))
     db.add(DeliveryRouteDB(gid="r1", master_order_gid="o-pago", driver_gid="d1", status="COMPLETED",
@@ -177,9 +177,25 @@ def teste_resumo_encontra_os_problemas_de_dinheiro_e_funil():
     assert d["repasses_estafetas_pendentes"][0]["motivo_provavel"] == "estafeta sem conta Stripe apta"
     assert d["volume_pago"] == 30 and d["taxas_servico"] == 1.5
     assert f["etapas"][0]["valor"] == 4 and f["sub_pedidos"]["expirados_sem_resposta"] == 1
-    assert f["restaurantes_com_falhas"][0]["restaurante"] == "Lenta"
+    lenta = next(l for l in f["por_restaurante"] if l["gid"] == "r-lenta")
+    assert lenta == {**lenta, "recebidos": 1, "aceites": 0, "expirados": 1, "taxa_expiracao": 1.0, "vendas": 0}
+    tasca = next(l for l in f["por_restaurante"] if l["gid"] == "r-tasca")
+    assert tasca["aceites"] == 1 and tasca["entregues"] == 1 and tasca["vendas"] == 27
     assert f["minutos_ate_aceite"]["p50"] is not None and f["minutos_ate_entrega"]["p50"] is not None
     print("OK  - resumo mostra autorização presa, pagamento esquecido, repasses por fazer e expirados")
+
+
+def teste_funil_de_um_so_restaurante():
+    db = Sessao()
+    desde, agora = painel_admin.periodo(7)
+    f = painel_admin.funil(db, desde, agora, restaurante_gid="r-tasca")
+    db.close()
+    assert f["restaurante"]["gid"] == "r-tasca" and f["restaurante"]["nome"] == "Tasca"
+    assert [e["valor"] for e in f["etapas"]] == [1, 1, 1, 1, 1]  # recebido, pago, aceite, saiu, entregue
+    assert f["sub_pedidos"]["expirados_sem_resposta"] == 0 and f["vendas"] == 27
+    assert f["rotas"]["total"] == 1 and f["minutos_ate_entrega"]["p50"] is not None
+    assert {l["gid"] for l in f["por_restaurante"]} >= {"r-tasca", "r-lenta"}  # a lista para escolher é de todos
+    print("OK  - funil filtrado conta só os sub-pedidos do restaurante escolhido")
 
 
 # ── Telemetria gravada na base ──────────────────────────────────────────────
@@ -209,6 +225,9 @@ def teste_rota_resumo_com_sessao():
     tk = _entrar(login="cto3").json()["token"]
     r = cliente.get("/admin/api/resumo?dias=30", headers={"Authorization": f"Bearer {tk}"})
     assert r.status_code == 200 and set(r.json()) >= {"dinheiro", "funil", "ia"}
+    f = cliente.get("/admin/api/funil?dias=30&restaurante=r-lenta", headers={"Authorization": f"Bearer {tk}"})
+    assert f.status_code == 200 and f.json()["sub_pedidos"]["expirados_sem_resposta"] == 1
+    assert cliente.get("/admin/api/funil?restaurante=r-lenta").status_code == 401
     a = cliente.get("/admin/api/auditoria", headers={"Authorization": f"Bearer {tk}"}).json()["eventos"]
     assert a and a[0]["acao"] == "login_ok"
     print("OK  - /admin/api/resumo e /auditoria respondem com sessão válida")
@@ -222,6 +241,7 @@ if __name__ == "__main__":
     teste_conta_inexistente_responde_igual()
     teste_mudar_2fa_invalida_sessoes()
     teste_resumo_encontra_os_problemas_de_dinheiro_e_funil()
+    teste_funil_de_um_so_restaurante()
     teste_telemetria_vai_para_a_base_e_aparece_no_resumo()
     teste_rota_resumo_com_sessao()
     print("\nTodos os testes do painel passaram.")

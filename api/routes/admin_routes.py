@@ -118,6 +118,15 @@ def resumo(dias: int = Query(7, ge=1, le=90), admin: AdminDB = Depends(exigir_ad
     return painel_admin.resumo(db, dias=dias)
 
 
+@router.get("/funil")
+def funil(dias: int = Query(7, ge=1, le=90), restaurante: Optional[str] = Query(None, max_length=255),
+          admin: AdminDB = Depends(exigir_admin), db: Session = Depends(get_db)):
+    """Só a secção de pedidos, opcionalmente de um restaurante (gid): o seletor da página muda isto
+    sem recalcular dinheiro e IA."""
+    desde, agora = painel_admin.periodo(dias)
+    return painel_admin.funil(db, desde, agora, restaurante_gid=(restaurante or "").strip() or None)
+
+
 @router.get("/auditoria")
 def auditoria(admin: AdminDB = Depends(exigir_admin), db: Session = Depends(get_db)):
     return {"eventos": painel_admin.auditoria_recente(db)}

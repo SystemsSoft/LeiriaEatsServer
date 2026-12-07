@@ -19,6 +19,7 @@ from typing import Dict, Iterable, List, Optional
 
 from sqlalchemy.orm import Session
 
+from core.status_pedido import _EM_ENTREGA
 from core.sql_models import (
     AdminAuditoriaDB, DeliveryRouteDB, DriverDB, OrderDB, RestaurantDB, SubOrderDB, TelemetriaTurnoDB,
 )
@@ -161,56 +162,115 @@ def dinheiro(db: Session, desde: datetime, agora: datetime) -> Dict:
 
 # ── Funil de pedidos ─────────────────────────────────────────────────────────
 
-def funil(db: Session, desde: datetime, agora: datetime) -> Dict:
+def _expirou(s: SubOrderDB) -> bool:
+    return bool(s.declined_at) and (s.decline_reason or "").startswith("Sem resposta do restaurante")
+
+
+def _saiu(estado: Optional[str]) -> bool:
+    estado = (estado or "").strip()
+    return estado == "Entregue" or estado.lower() in _EM_ENTREGA
+
+
+def _por_restaurante(subs: List[SubOrderDB], criado: Dict[str, datetime]) -> List[Dict]:
+    """Uma linha por restaurante com o que lhe aconteceu no período: é o que permite comparar
+    restaurantes e escolher um para ver o funil só dele."""
+    grupos: Dict[str, List[SubOrderDB]] = defaultdict(list)
+    for s in subs:
+        grupos[s.restaurant_gid or ""].append(s)
+    linhas = []
+    for gid, lista in grupos.items():
+        aceites = [s for s in lista if s.accepted_at]
+        tempos = [(_utc(s.accepted_at) - criado[s.master_order_gid]).total_seconds() / 60
+                  for s in aceites if criado.get(s.master_order_gid)]
+        expirados = sum(1 for s in lista if _expirou(s))
+        linhas.append({
+            "gid": gid or None,
+            "restaurante": next((s.restaurant_name for s in lista if s.restaurant_name), None) or gid or "?",
+            "recebidos": len(lista),
+            "aceites": len(aceites),
+            "entregues": sum(1 for s in lista if (s.status or "").strip() == "Entregue"),
+            "expirados": expirados,
+            "recusados": sum(1 for s in lista if s.declined_at and not _expirou(s)),
+            "taxa_expiracao": _taxa(expirados, len(lista)),
+            "vendas": round(sum(s.total or 0.0 for s in aceites), 2),
+            "minutos_aceite_p50": _percentil(tempos, 0.5),
+        })
+    return sorted(linhas, key=lambda x: (-x["recebidos"], x["restaurante"]))
+
+
+def funil(db: Session, desde: datetime, agora: datetime, restaurante_gid: Optional[str] = None) -> Dict:
+    """Funil do período. Com `restaurante_gid`, só os sub-pedidos desse restaurante: cada etapa conta
+    o que ELE fez (recebeu, aceitou, despachou, entregou), não o estado do pedido inteiro, que num
+    pedido com 2 restaurantes também depende do outro."""
     pedidos = db.query(OrderDB).filter(OrderDB.created_at >= desde).all()
     gids = [o.gid for o in pedidos if o.gid]
     subs = db.query(SubOrderDB).filter(SubOrderDB.master_order_gid.in_(gids)).all() if gids else []
-    rotas = db.query(DeliveryRouteDB).filter(DeliveryRouteDB.master_order_gid.in_(gids)).all() if gids else []
     criado = {o.gid: _utc(o.created_at) for o in pedidos}
+    tabela = _por_restaurante(subs, criado)  # sempre de todos: é a lista para escolher
 
-    cancelados = [o for o in pedidos if o.status == "Cancelado"]
-    etapas = [
-        {"etapa": "Criados", "valor": len(pedidos)},
-        {"etapa": "Pagos ou autorizados", "valor": sum(1 for o in pedidos if o.status != "PENDING_PAYMENT"
-                                                        and o.payment_status not in ("FAILED", "REQUIRES_PAYMENT"))},
-        {"etapa": "Aceites por um restaurante", "valor": len({s.master_order_gid for s in subs if s.accepted_at})},
-        {"etapa": "Saíram para entrega", "valor": sum(1 for o in pedidos if o.status in ("Saiu para Entrega", "Entregue"))},
-        {"etapa": "Entregues", "valor": sum(1 for o in pedidos if o.status == "Entregue")},
-    ]
+    restaurante = None
+    if restaurante_gid:
+        subs = [s for s in subs if s.restaurant_gid == restaurante_gid]
+        com_restaurante = {s.master_order_gid for s in subs}
+        pedidos = [o for o in pedidos if o.gid in com_restaurante]
+        gids = [o.gid for o in pedidos]
+        r = db.query(RestaurantDB).filter(RestaurantDB.gid == restaurante_gid).first()
+        restaurante = {"gid": restaurante_gid,
+                       "nome": (r.name if r else None) or next((s.restaurant_name for s in subs), None) or restaurante_gid}
+
+    rotas = db.query(DeliveryRouteDB).filter(DeliveryRouteDB.master_order_gid.in_(gids)).all() if gids else []
+    pago = {o.gid: o.status != "PENDING_PAYMENT" and o.payment_status not in ("FAILED", "REQUIRES_PAYMENT")
+            for o in pedidos}
+
+    if restaurante_gid:
+        etapas = [
+            {"etapa": "Recebidos", "valor": len(subs)},
+            {"etapa": "Pagos ou autorizados", "valor": sum(1 for s in subs if pago.get(s.master_order_gid))},
+            {"etapa": "Aceites pelo restaurante", "valor": sum(1 for s in subs if s.accepted_at)},
+            {"etapa": "Saíram para entrega", "valor": sum(1 for s in subs if _saiu(s.status))},
+            {"etapa": "Entregues", "valor": sum(1 for s in subs if (s.status or "").strip() == "Entregue")},
+        ]
+        cancelados = sum(1 for s in subs if s.status == "Cancelado")
+        por_estado = Counter(s.status or "?" for s in subs)
+        datas = [criado.get(s.master_order_gid) for s in subs]
+    else:
+        etapas = [
+            {"etapa": "Criados", "valor": len(pedidos)},
+            {"etapa": "Pagos ou autorizados", "valor": sum(1 for o in pedidos if pago[o.gid])},
+            {"etapa": "Aceites por um restaurante", "valor": len({s.master_order_gid for s in subs if s.accepted_at})},
+            {"etapa": "Saíram para entrega", "valor": sum(1 for o in pedidos if o.status in ("Saiu para Entrega", "Entregue"))},
+            {"etapa": "Entregues", "valor": sum(1 for o in pedidos if o.status == "Entregue")},
+        ]
+        cancelados = sum(1 for o in pedidos if o.status == "Cancelado")
+        por_estado = Counter(o.status or "?" for o in pedidos)
+        datas = [o.created_at for o in pedidos]
 
     tempos_aceite = [(_utc(s.accepted_at) - criado[s.master_order_gid]).total_seconds() / 60
                      for s in subs if s.accepted_at and criado.get(s.master_order_gid)]
     tempos_entrega = [(_utc(r.completed_at) - criado[r.master_order_gid]).total_seconds() / 60
                       for r in rotas if r.completed_at and criado.get(r.master_order_gid)]
-
-    auto = [s for s in subs if s.declined_at and (s.decline_reason or "").startswith("Sem resposta do restaurante")]
-    manuais = [s for s in subs if s.declined_at and s not in auto]
-    por_restaurante = defaultdict(lambda: {"recebidos": 0, "expirados": 0, "recusados": 0})
-    for s in subs:
-        linha = por_restaurante[s.restaurant_name or s.restaurant_gid or "?"]
-        linha["recebidos"] += 1
-    for s in auto:
-        por_restaurante[s.restaurant_name or s.restaurant_gid or "?"]["expirados"] += 1
-    for s in manuais:
-        por_restaurante[s.restaurant_name or s.restaurant_gid or "?"]["recusados"] += 1
-    piores = sorted(
-        ({"restaurante": nome, **v, "taxa_expiracao": _taxa(v["expirados"], v["recebidos"])}
-         for nome, v in por_restaurante.items() if v["expirados"] or v["recusados"]),
-        key=lambda x: (-(x["expirados"]), -(x["recusados"])))[:10]
-
     estados_rotas = Counter(r.status for r in rotas)
     return {
+        "restaurante": restaurante,
         "etapas": etapas,
-        "cancelados": len(cancelados),
-        "por_dia": _serie_por_dia((o.created_at for o in pedidos), desde, agora),
-        "por_estado": dict(Counter(o.status or "?" for o in pedidos)),
+        "cancelados": cancelados,
+        "vendas": round(sum(s.total or 0.0 for s in subs if s.accepted_at), 2),
+        "por_dia": _serie_por_dia(datas, desde, agora),
+        "por_estado": dict(por_estado),
         "minutos_ate_aceite": {"p50": _percentil(tempos_aceite, 0.5), "p90": _percentil(tempos_aceite, 0.9)},
         "minutos_ate_entrega": {"p50": _percentil(tempos_entrega, 0.5), "p90": _percentil(tempos_entrega, 0.9)},
-        "sub_pedidos": {"total": len(subs), "expirados_sem_resposta": len(auto), "recusados": len(manuais)},
-        "restaurantes_com_falhas": piores,
+        "sub_pedidos": {"total": len(subs), "expirados_sem_resposta": sum(1 for s in subs if _expirou(s)),
+                        "recusados": sum(1 for s in subs if s.declined_at and not _expirou(s))},
+        "por_restaurante": tabela,
         "rotas": {"total": len(rotas), "por_estado": dict(estados_rotas),
                   "taxa_expiradas": _taxa(estados_rotas.get("EXPIRED", 0), len(rotas))},
     }
+
+
+def periodo(dias: int, agora: Optional[datetime] = None):
+    agora = _utc(agora) or datetime.now(timezone.utc)
+    desde = (agora - timedelta(days=dias - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return desde, agora
 
 
 # ── IA ───────────────────────────────────────────────────────────────────────
@@ -259,8 +319,7 @@ def ia(db: Session, desde: datetime, agora: datetime) -> Dict:
 # ── Painel completo ──────────────────────────────────────────────────────────
 
 def resumo(db: Session, dias: int = 7, agora: Optional[datetime] = None) -> Dict:
-    agora = _utc(agora) or datetime.now(timezone.utc)
-    desde = (agora - timedelta(days=dias - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    desde, agora = periodo(dias, agora)
     return {
         "gerado_em": agora.isoformat(),
         "desde": desde.isoformat(),

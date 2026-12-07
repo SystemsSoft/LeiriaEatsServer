@@ -45,10 +45,15 @@
     </section>
 
     <section aria-labelledby="t-funil">
-      <h2 id="t-funil">Pedidos</h2>
+      <div class="cabeca-seccao">
+        <h2 id="t-funil">Pedidos</h2>
+        <label class="filtro">Restaurante
+          <select id="filtro-restaurante"><option value="">Todos</option></select>
+        </label>
+      </div>
       <div id="funil-kpis" class="kpis"></div>
       <div class="grelha">
-        <div class="cartao"><h3>Funil</h3><div id="funil-etapas"></div></div>
+        <div class="cartao"><h3 id="funil-titulo">Funil</h3><div id="funil-etapas"></div></div>
         <div class="cartao"><h3>Pedidos por dia</h3><div id="funil-dia" class="grafico"></div></div>
       </div>
       <div id="funil-tabelas" class="grelha"></div>
